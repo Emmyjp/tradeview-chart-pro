@@ -85,18 +85,40 @@ export function buildRsiTrioTimeline(candles) {
 export function detectMHModels(candles, options = {}) {
   const minBars = options.minBars ?? 8;
   const minMaGapPeak = options.minMaGapPeak ?? 5.5;
-  const contractionRatio = options.contractionRatio ?? 0.55;
 
   const timeline = buildRsiTrioTimeline(candles);
   const models = [];
 
-  // Segment contiguous regimes where EMA9 < WMA45 (MH BUY: splay downward) or EMA9 > WMA45 (MH SELL: splay upward)
+  // Track exact EMA9/WMA45 crossover regimes:
+  // MH BUY starts when EMA9 crosses DOWN below WMA45 (with RSI below both) and ends when EMA9 crosses UP back above WMA45.
+  // MH SELL is the exact mirror.
   let segStart = -1;
   let segType = null;
+  let hasRealStartCross = false;
 
   const finalizeSegment = (startIdx, endIdx, type) => {
+    // Require a true crossover at the start and end (exact 2 boundaries of 1 MH)
+    if (!hasRealStartCross) return;
     const length = endIdx - startIdx + 1;
     if (length < minBars) return;
+
+    // Verify Pha A start trigger: around startIdx (±2 bars), RSI crossed & stayed below both EMA9 & WMA45 (BUY) or above both (SELL)
+    const checkFrom = Math.max(0, startIdx - 2);
+    const checkTo = Math.min(endIdx, startIdx + 3);
+    let rsiAlignedAtStart = false;
+    for (let i = checkFrom; i <= checkTo; i++) {
+      const pt = timeline[i];
+      if (!pt.ready) continue;
+      if (type === 'BUY' && pt.rsi < pt.ema9 && pt.rsi < pt.wma45) {
+        rsiAlignedAtStart = true;
+        break;
+      }
+      if (type === 'SELL' && pt.rsi > pt.ema9 && pt.rsi > pt.wma45) {
+        rsiAlignedAtStart = true;
+        break;
+      }
+    }
+    if (!rsiAlignedAtStart) return;
 
     let maxMaGap = 0;
     let peakMaGapIdx = startIdx;
@@ -105,7 +127,6 @@ export function detectMHModels(candles, options = {}) {
     let maxRsi = -Infinity;
     let outside40 = false;
     let outside60 = false;
-    let hadPhaseASplay = false;
 
     let highestHigh = -Infinity;
     let highestHighTime = timeline[startIdx].time;
@@ -114,7 +135,8 @@ export function detectMHModels(candles, options = {}) {
 
     for (let i = startIdx; i <= endIdx; i++) {
       const pt = timeline[i];
-      if (pt.maGap > maxMaGap) {
+      // Measure gap strictly inside the regime before the closing crossover bar
+      if (i < endIdx && pt.maGap > maxMaGap) {
         maxMaGap = pt.maGap;
         peakMaGapIdx = i;
       }
@@ -127,13 +149,6 @@ export function detectMHModels(candles, options = {}) {
       if (pt.rsi < 40 || pt.ema9 < 40) outside40 = true;
       if (pt.rsi > 60 || pt.ema9 > 60) outside60 = true;
 
-      // Phase A: 3-line splay alignment (BUY: RSI < EMA9 < WMA45; SELL: RSI > EMA9 > WMA45)
-      if (type === 'BUY' && pt.rsi < pt.ema9 && pt.ema9 < pt.wma45) {
-        hadPhaseASplay = true;
-      } else if (type === 'SELL' && pt.rsi > pt.ema9 && pt.ema9 > pt.wma45) {
-        hadPhaseASplay = true;
-      }
-
       if (pt.high > highestHigh) {
         highestHigh = pt.high;
         highestHighTime = pt.time;
@@ -144,62 +159,53 @@ export function detectMHModels(candles, options = {}) {
       }
     }
 
-    // Must have clear 3-line splay in Phase A and meaningful max expansion (Phase B) between EMA9 & WMA45
-    if (!hadPhaseASplay || maxMaGap < minMaGapPeak) return;
+    // Must have meaningful expansion between EMA9 & WMA45
+    if (maxMaGap < minMaGapPeak) return;
 
     // Must have at least part of the MH outside the 40-60 zone
     if (!outside40 && !outside60) return;
 
-    // Phase A -> Phase B (max MA gap & sideways hold) -> Phase C (3 lines narrowing back together)
-    // Require at least 2 bars after peakMaGapIdx before Phase C contraction confirms
-    const phaseAIndex = Math.min(peakMaGapIdx, startIdx + Math.max(1, Math.floor((peakMaGapIdx - startIdx) * 0.5)));
-    const phaseBIndex = peakMaGapIdx;
-    let phaseCIndex = -1;
-
-    for (let i = peakMaGapIdx + 2; i <= endIdx; i++) {
-      const pt = timeline[i];
-      const gapNarrowed = pt.maGap <= maxMaGap * contractionRatio;
-      const rsiReconverged =
-        type === 'BUY'
-          ? pt.rsi >= pt.ema9
-          : pt.rsi <= pt.ema9;
-
-      // Confirm Phase C when MA gap contracts significantly AND RSI turns back toward/above EMA9
-      if (gapNarrowed && rsiReconverged) {
-        phaseCIndex = i;
-        break;
-      }
-      // Or if MA gap has contracted very tightly (<= 35% of peak)
-      if (pt.maGap <= maxMaGap * 0.35) {
-        phaseCIndex = i;
+    // Partition into 3 clear phases between startIdx and endIdx:
+    // - Pha A (Mở rộng): startIdx -> phaseAEndIdx (first bar reaching >= 65% of maxMaGap)
+    // - Pha B (Đi ngang tà tà): phaseAEndIdx -> phaseBEndIdx (last bar holding >= 65% of maxMaGap)
+    // - Pha C (Thu hẹp 3 đường TB lại): phaseBEndIdx -> endIdx (converges & crosses back at endIdx)
+    const wideThreshold = maxMaGap * 0.65;
+    let phaseAEndIdx = peakMaGapIdx;
+    for (let i = startIdx + 1; i < endIdx; i++) {
+      if (timeline[i].maGap >= wideThreshold) {
+        phaseAEndIdx = i;
         break;
       }
     }
 
-    // Also accept if the segment itself ended by EMA9 crossing back over WMA45 (full 3-line convergence)
-    const isLastBarOfDataset = endIdx === timeline.length - 1;
-    if (phaseCIndex === -1) {
-      if (isLastBarOfDataset) {
-        // Still in Phase A/B on the live edge — not yet contracted into Phase C
-        return;
+    let phaseBEndIdx = peakMaGapIdx;
+    for (let i = endIdx - 1; i >= phaseAEndIdx; i--) {
+      if (timeline[i].maGap >= wideThreshold) {
+        phaseBEndIdx = i;
+        break;
       }
-      phaseCIndex = endIdx;
     }
+
+    // Require distinct Pha A, Pha B (at least 2 bars holding expansion), and Pha C (contraction to cross)
+    if (phaseAEndIdx <= startIdx) return;
+    if (phaseBEndIdx - phaseAEndIdx < 1) return;
+    if (endIdx <= phaseBEndIdx) return;
 
     models.push({
       id: `${type}_${timeline[startIdx].time}`,
       type,
       startIndex: startIdx,
       endIndex: endIdx,
-      completedIndex: phaseCIndex,
+      completedIndex: endIdx,
       startTime: timeline[startIdx].time,
       endTime: timeline[endIdx].time,
-      completedTime: timeline[phaseCIndex].time,
-      completedRsi: timeline[phaseCIndex].rsi,
-      completedEma9: timeline[phaseCIndex].ema9,
-      phaseAIndex,
-      phaseBIndex,
-      phaseCIndex,
+      completedTime: timeline[endIdx].time,
+      completedRsi: timeline[endIdx].wma45,
+      completedEma9: timeline[endIdx].ema9,
+      phaseAEndIndex: phaseAEndIdx,
+      phaseBEndIndex: phaseBEndIdx,
+      phaseAEndTime: timeline[phaseAEndIdx].time,
+      phaseBEndTime: timeline[phaseBEndIdx].time,
       highestHigh,
       highestHighTime,
       lowestLow,
@@ -224,15 +230,14 @@ export function detectMHModels(candles, options = {}) {
     if (segType === null) {
       segType = dir;
       segStart = i;
+      hasRealStartCross = false;
     } else if (dir !== segType) {
-      finalizeSegment(segStart, i - 1, segType);
+      // Exact crossover bar i ends the previous MH and starts the next MH
+      finalizeSegment(segStart, i, segType);
       segType = dir;
       segStart = i;
+      hasRealStartCross = true;
     }
-  }
-
-  if (segType !== null && segStart !== -1) {
-    finalizeSegment(segStart, timeline.length - 1, segType);
   }
 
   return models;

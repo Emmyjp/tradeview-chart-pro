@@ -645,10 +645,10 @@ function drawRsiPhaseBands() {
   ctx.clip();
 
   for (const m45 of mh45List) {
-    // End of a 45m candle block extends +2700s when viewed on 5m
+    // Exact 2 boundaries: startTime (9 crosses 45 to start MH) -> endTime (9 crosses back 45 to end MH)
     const bandStartTime = m45.startTime;
-    const bandEndTime = state.interval === '5m' ? m45.endTime + 2700 : m45.endTime;
-    const confirmTime = state.interval === '5m' ? m45.completedTime + 2700 : m45.completedTime;
+    const bandEndTime = m45.endTime;
+    const confirmTime = m45.completedTime;
 
     if (bandEndTime < firstCandleTime || bandStartTime > lastCandleTime) continue;
 
@@ -662,7 +662,6 @@ function drawRsiPhaseBands() {
 
     if (x1Raw === null || x2Raw === null) continue;
 
-    // Slight half-bar padding so adjacent bands meet cleanly
     const x1 = Math.min(x1Raw, x2Raw);
     const x2 = Math.max(x1Raw, x2Raw);
     if (x2 < 0 || x1 > plotW) continue;
@@ -682,10 +681,10 @@ function drawRsiPhaseBands() {
       : 'rgba(242, 54, 69, 0.10)';
     const accentColor = isBuy ? '#26a69a' : '#ef5350';
     const borderSideColor = isBuy
-      ? 'rgba(38, 166, 154, 0.25)'
-      : 'rgba(239, 83, 80, 0.25)';
+      ? 'rgba(38, 166, 154, 0.35)'
+      : 'rgba(239, 83, 80, 0.35)';
 
-    // 1. Shaded background rectangle
+    // 1. Shaded background rectangle (start cross -> end cross)
     ctx.fillStyle = fillColor;
     ctx.fillRect(drawX1, 0, drawW, plotH);
 
@@ -693,7 +692,7 @@ function drawRsiPhaseBands() {
     ctx.fillStyle = accentColor;
     ctx.fillRect(drawX1, 0, drawW, 2);
 
-    // 3. Subtle vertical boundary edge on start/end
+    // 3. Vertical boundary edges at Start Cross & End Cross
     ctx.strokeStyle = borderSideColor;
     ctx.lineWidth = 1;
     ctx.setLineDash([]);
@@ -704,7 +703,45 @@ function drawRsiPhaseBands() {
       ctx.stroke();
     }
 
-    // 4. Vertical dashed confirmation line + Diamond marker (◆)
+    // 4. Subtle internal Pha A | Pha B | Pha C dividers & labels at bottom when band is wide enough
+    if (drawW >= 64 && m45.phaseAEndTime && m45.phaseBEndTime) {
+      const idxA = findNearestCandleIndex(candles, m45.phaseAEndTime);
+      const idxB = findNearestCandleIndex(candles, m45.phaseBEndTime);
+      const xA = timeScale.logicalToCoordinate(idxA);
+      const xB = timeScale.logicalToCoordinate(idxB);
+
+      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(19, 23, 34, 0.12)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      if (xA !== null && xA > drawX1 + 6 && xA < drawX2 - 6) {
+        ctx.beginPath();
+        ctx.moveTo(xA + 0.5, 20);
+        ctx.lineTo(xA + 0.5, plotH);
+        ctx.stroke();
+      }
+      if (xB !== null && xB > drawX1 + 6 && xB < drawX2 - 6) {
+        ctx.beginPath();
+        ctx.moveTo(xB + 0.5, 20);
+        ctx.lineTo(xB + 0.5, plotH);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Draw small A / B / C labels at bottom of each sub-phase
+      if (xA !== null && xB !== null) {
+        const clampedA = Math.max(drawX1, Math.min(drawX2, xA));
+        const clampedB = Math.max(clampedA, Math.min(drawX2, xB));
+        ctx.font = "600 10px 'Inter', -apple-system, sans-serif";
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = isDark ? 'rgba(209, 212, 220, 0.72)' : 'rgba(19, 23, 34, 0.65)';
+        if (clampedA - drawX1 >= 14) ctx.fillText('A', (drawX1 + clampedA) / 2, plotH - 4);
+        if (clampedB - clampedA >= 14) ctx.fillText('B', (clampedA + clampedB) / 2, plotH - 4);
+        if (drawX2 - clampedB >= 14) ctx.fillText('C', (clampedB + drawX2) / 2, plotH - 4);
+      }
+    }
+
+    // 5. Vertical dashed confirmation line + Diamond marker (◆) at exact End Cross
     if (xConfirm !== null && xConfirm >= 0 && xConfirm <= plotW) {
       ctx.strokeStyle = accentColor;
       ctx.lineWidth = 1;
@@ -717,6 +754,7 @@ function drawRsiPhaseBands() {
 
       const matchedTime = candles[idxConfirm]?.time;
       const rsiAtConfirm =
+        (state.interval === '45m' ? m45.completedRsi : null) ??
         (matchedTime != null ? rsiValMap.get(matchedTime) : null) ??
         m45.completedRsi ??
         50;
@@ -734,7 +772,7 @@ function drawRsiPhaseBands() {
       }
     }
 
-    // 5. Centered top phase header label: "FB 100%★" / "FS 100%★"
+    // 6. Centered top phase header label: "FB 100%★" / "FS 100%★"
     const star = m45.outside40 || m45.outside60 ? '★' : '';
     const pct = m45.progressPct ?? 100;
     const label = `${isBuy ? 'FB' : 'FS'} ${pct}%${star}`;
