@@ -46,6 +46,7 @@ export function buildRsiTrioTimeline(candles) {
     const wma45 = wmaMap.get(c.time) ?? null;
     const ready = rsi !== null && ema9 !== null && wma45 !== null;
     const spread = ready ? Math.max(rsi, ema9, wma45) - Math.min(rsi, ema9, wma45) : 0;
+    const maGap = ready ? Math.abs(ema9 - wma45) : 0;
     const emaDiff = ready ? ema9 - wma45 : 0;
 
     return {
@@ -60,6 +61,7 @@ export function buildRsiTrioTimeline(candles) {
       wma45,
       ready,
       spread,
+      maGap,
       emaDiff,
     };
   });
@@ -81,14 +83,14 @@ export function buildRsiTrioTimeline(candles) {
  * }
  */
 export function detectMHModels(candles, options = {}) {
-  const minBars = options.minBars ?? 5;
-  const minSpreadPeak = options.minSpreadPeak ?? 4.5;
-  const contractionRatio = options.contractionRatio ?? 0.62;
+  const minBars = options.minBars ?? 8;
+  const minMaGapPeak = options.minMaGapPeak ?? 5.5;
+  const contractionRatio = options.contractionRatio ?? 0.55;
 
   const timeline = buildRsiTrioTimeline(candles);
   const models = [];
 
-  // Segment contiguous directional regimes where EMA9 < WMA45 (BUY candidate) or EMA9 > WMA45 (SELL candidate)
+  // Segment contiguous regimes where EMA9 < WMA45 (MH BUY: splay downward) or EMA9 > WMA45 (MH SELL: splay upward)
   let segStart = -1;
   let segType = null;
 
@@ -96,12 +98,14 @@ export function detectMHModels(candles, options = {}) {
     const length = endIdx - startIdx + 1;
     if (length < minBars) return;
 
+    let maxMaGap = 0;
+    let peakMaGapIdx = startIdx;
     let maxSpread = 0;
-    let peakSpreadIdx = startIdx;
     let minRsi = Infinity;
     let maxRsi = -Infinity;
     let outside40 = false;
     let outside60 = false;
+    let hadPhaseASplay = false;
 
     let highestHigh = -Infinity;
     let highestHighTime = timeline[startIdx].time;
@@ -110,15 +114,25 @@ export function detectMHModels(candles, options = {}) {
 
     for (let i = startIdx; i <= endIdx; i++) {
       const pt = timeline[i];
+      if (pt.maGap > maxMaGap) {
+        maxMaGap = pt.maGap;
+        peakMaGapIdx = i;
+      }
       if (pt.spread > maxSpread) {
         maxSpread = pt.spread;
-        peakSpreadIdx = i;
       }
       if (pt.rsi < minRsi) minRsi = pt.rsi;
       if (pt.rsi > maxRsi) maxRsi = pt.rsi;
 
       if (pt.rsi < 40 || pt.ema9 < 40) outside40 = true;
       if (pt.rsi > 60 || pt.ema9 > 60) outside60 = true;
+
+      // Phase A: 3-line splay alignment (BUY: RSI < EMA9 < WMA45; SELL: RSI > EMA9 > WMA45)
+      if (type === 'BUY' && pt.rsi < pt.ema9 && pt.ema9 < pt.wma45) {
+        hadPhaseASplay = true;
+      } else if (type === 'SELL' && pt.rsi > pt.ema9 && pt.ema9 > pt.wma45) {
+        hadPhaseASplay = true;
+      }
 
       if (pt.high > highestHigh) {
         highestHigh = pt.high;
@@ -130,46 +144,48 @@ export function detectMHModels(candles, options = {}) {
       }
     }
 
-    // Must have clear expansion (Phase A)
-    if (maxSpread < minSpreadPeak) return;
+    // Must have clear 3-line splay in Phase A and meaningful max expansion (Phase B) between EMA9 & WMA45
+    if (!hadPhaseASplay || maxMaGap < minMaGapPeak) return;
 
     // Must have at least part of the MH outside the 40-60 zone
     if (!outside40 && !outside60) return;
 
-    // Check Phase A (expansion) -> Phase B (plateau) -> Phase C (contraction)
-    // Phase A ends around peakSpreadIdx. After peakSpreadIdx, look for Phase B (holding)
-    // and Phase C (contraction where spread narrows or RSI crosses back toward EMA9/WMA45).
-    const phaseAIndex = peakSpreadIdx;
+    // Phase A -> Phase B (max MA gap & sideways hold) -> Phase C (3 lines narrowing back together)
+    // Require at least 2 bars after peakMaGapIdx before Phase C contraction confirms
+    const phaseAIndex = Math.min(peakMaGapIdx, startIdx + Math.max(1, Math.floor((peakMaGapIdx - startIdx) * 0.5)));
+    const phaseBIndex = peakMaGapIdx;
     let phaseCIndex = -1;
 
-    for (let i = peakSpreadIdx + 2; i <= endIdx; i++) {
+    for (let i = peakMaGapIdx + 2; i <= endIdx; i++) {
       const pt = timeline[i];
-      const narrowed = pt.spread <= maxSpread * contractionRatio;
+      const gapNarrowed = pt.maGap <= maxMaGap * contractionRatio;
       const rsiReconverged =
         type === 'BUY'
-          ? pt.rsi >= pt.ema9 && pt.spread <= maxSpread * 0.78
-          : pt.rsi <= pt.ema9 && pt.spread <= maxSpread * 0.78;
+          ? pt.rsi >= pt.ema9
+          : pt.rsi <= pt.ema9;
 
-      if (narrowed || rsiReconverged) {
+      // Confirm Phase C when MA gap contracts significantly AND RSI turns back toward/above EMA9
+      if (gapNarrowed && rsiReconverged) {
+        phaseCIndex = i;
+        break;
+      }
+      // Or if MA gap has contracted very tightly (<= 35% of peak)
+      if (pt.maGap <= maxMaGap * 0.35) {
         phaseCIndex = i;
         break;
       }
     }
 
-    // Also accept if the segment itself ended by EMA9 crossing back over WMA45 (full convergence)
+    // Also accept if the segment itself ended by EMA9 crossing back over WMA45 (full 3-line convergence)
     const isLastBarOfDataset = endIdx === timeline.length - 1;
     if (phaseCIndex === -1) {
       if (isLastBarOfDataset) {
-        // Still expanding/plateauing on the live edge — not yet completed Phase C
+        // Still in Phase A/B on the live edge — not yet contracted into Phase C
         return;
       }
       phaseCIndex = endIdx;
     }
 
-    // Ensure there is a Phase B window between start/peak and contraction
-    const phaseBIndex = Math.min(phaseCIndex - 1, Math.max(phaseAIndex, Math.floor((phaseAIndex + phaseCIndex) / 2)));
-
-    // Recompute exact highestHigh / lowestLow across the full MH window [startIdx .. endIdx]
     models.push({
       id: `${type}_${timeline[startIdx].time}`,
       type,
@@ -191,6 +207,7 @@ export function detectMHModels(candles, options = {}) {
       minRsi,
       maxRsi,
       maxSpread,
+      maxMaGap,
       outside40,
       outside60,
       progressPct: 100,
@@ -312,8 +329,8 @@ function resolveTradeLifecycle(candles5m, entryIndex, side, entryPrice, targetMh
  * Multi-Timeframe Strategy Analyzer (45m MH -> 5m Opposite MH Wick Breakout on Candle Close)
  */
 export function analyzeMultiTimeframeSignals(candles45m, candles5m) {
-  const mh45List = detectMHModels(candles45m, { minBars: 5, minSpreadPeak: 4.5, contractionRatio: 0.62 });
-  const mh5List = detectMHModels(candles5m, { minBars: 5, minSpreadPeak: 4.0, contractionRatio: 0.62 });
+  const mh45List = detectMHModels(candles45m, { minBars: 8, minMaGapPeak: 5.5, contractionRatio: 0.55 });
+  const mh5List = detectMHModels(candles5m, { minBars: 6, minMaGapPeak: 4.5, contractionRatio: 0.55 });
 
   const signals = [];
   const used45Ids = new Set();
