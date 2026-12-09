@@ -91,8 +91,8 @@
             </label>
             <label class="tv-check-item">
               <input type="checkbox" data-indicator="rsi" checked />
-              <span class="ind-dot" style="background:#ec4899"></span>
-              <span>RSI (14) — Khung phụ</span>
+              <span class="ind-dot" style="background:#2962ff"></span>
+              <span>RSI (14) · EMA 9 · WMA 45</span>
             </label>
           </div>
         </div>
@@ -153,8 +153,9 @@
         <!-- Secondary RSI Pane -->
         <div id="rsiPaneWrap" class="tv-chart-pane tv-rsi-pane">
           <div class="tv-rsi-legend">
-            <span class="rsi-title">RSI (14)</span>
-            <span id="legendRsiVal" class="mono rsi-val">--</span>
+            <span class="rsi-item rsi-main">RSI(14) <span id="legendRsiVal" class="mono">--</span></span>
+            <span class="rsi-item rsi-ema">EMA(9) <span id="legendRsiEmaVal" class="mono">--</span></span>
+            <span class="rsi-item rsi-wma">WMA(45) <span id="legendRsiWmaVal" class="mono">--</span></span>
           </div>
           <div id="rsiChartContainer" class="tv-chart-canvas"></div>
         </div>

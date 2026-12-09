@@ -110,3 +110,51 @@ export function calculateRSI(candles, period = 14) {
 
   return result;
 }
+
+/**
+ * Exponential Moving Average (EMA) on a generic [{ time, value }] series (e.g. RSI)
+ */
+export function calculateEMAFromSeries(points, period) {
+  const result = [];
+  if (!points || points.length < period) return result;
+
+  const k = 2 / (period + 1);
+  let sum = 0;
+  for (let i = 0; i < period; i++) {
+    sum += points[i].value;
+  }
+  let ema = sum / period;
+  result.push({ time: points[period - 1].time, value: ema });
+
+  for (let i = period; i < points.length; i++) {
+    ema = points[i].value * k + ema * (1 - k);
+    result.push({
+      time: points[i].time,
+      value: ema,
+    });
+  }
+  return result;
+}
+
+/**
+ * Weighted Moving Average (WMA) on a generic [{ time, value }] series (e.g. RSI)
+ * Matches TradingView ta.wma(src, length)
+ */
+export function calculateWMAFromSeries(points, period) {
+  const result = [];
+  if (!points || points.length < period) return result;
+
+  const weightSum = (period * (period + 1)) / 2;
+
+  for (let i = period - 1; i < points.length; i++) {
+    let weightedTotal = 0;
+    for (let j = 0; j < period; j++) {
+      weightedTotal += points[i - j].value * (period - j);
+    }
+    result.push({
+      time: points[i].time,
+      value: weightedTotal / weightSum,
+    });
+  }
+  return result;
+}

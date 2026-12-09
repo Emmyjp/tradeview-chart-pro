@@ -12,6 +12,8 @@ import {
   calculateSMA,
   calculateBollingerBands,
   calculateRSI,
+  calculateEMAFromSeries,
+  calculateWMAFromSeries,
 } from './indicators.js';
 
 // Crisp inline SVG icons (TradingView style)
@@ -64,6 +66,11 @@ let bbUpperSeries = null;
 let bbMidSeries = null;
 let bbLowerSeries = null;
 let rsiSeries = null;
+let rsiEma9Series = null;
+let rsiWma45Series = null;
+let latestRsiPoints = [];
+let latestRsiEma9Points = [];
+let latestRsiWma45Points = [];
 
 let unsubscribeKline = null;
 let unsubscribeWatchlist = null;
@@ -102,6 +109,8 @@ const els = {
   legendChg: document.getElementById('legendChg'),
   legendIndicators: document.getElementById('legendIndicators'),
   legendRsiVal: document.getElementById('legendRsiVal'),
+  legendRsiEmaVal: document.getElementById('legendRsiEmaVal'),
+  legendRsiWmaVal: document.getElementById('legendRsiWmaVal'),
   toolHint: document.getElementById('toolHint'),
   fitContentBtn: document.getElementById('fitContentBtn'),
   clearDrawingsBtn: document.getElementById('clearDrawingsBtn'),
@@ -241,12 +250,22 @@ function initCharts() {
   mainChart.subscribeCrosshairMove((param) => {
     if (!param || !param.time || !mainSeries) {
       updateLegendWithLatest();
+      updateRsiLegend();
       return;
     }
     const candle = state.candles.find((c) => c.time === param.time);
     if (candle) {
       renderLegend(candle, param.seriesData);
     }
+    updateRsiLegend(param.time);
+  });
+
+  rsiChart.subscribeCrosshairMove((param) => {
+    if (!param || !param.time) {
+      updateRsiLegend();
+      return;
+    }
+    updateRsiLegend(param.time);
   });
 
   // Click handler for drawing tools (Horizontal Line & Marker)
@@ -371,33 +390,101 @@ function setupMainSeries() {
   }
 }
 
+function getRsiMainColor(theme = state.theme) {
+  return theme === 'dark' ? '#f0f3fa' : '#131722';
+}
+
 function setupRsiSeries() {
-  if (rsiSeries) {
-    rsiChart.removeSeries(rsiSeries);
-    rsiSeries = null;
+  for (const s of [rsiSeries, rsiEma9Series, rsiWma45Series]) {
+    if (s) {
+      try {
+        rsiChart.removeSeries(s);
+      } catch {
+        // ignore
+      }
+    }
   }
+  rsiSeries = null;
+  rsiEma9Series = null;
+  rsiWma45Series = null;
+
+  // RSI (14) — Black in light theme, crisp white in dark theme
   rsiSeries = rsiChart.addLineSeries({
-    color: '#ec4899',
-    lineWidth: 1.75,
+    color: getRsiMainColor(),
+    lineWidth: 1.5,
     priceLineVisible: false,
+    lastValueVisible: true,
+    crosshairMarkerRadius: 3,
   });
 
+  // EMA (9) of RSI (14) — Blue
+  rsiEma9Series = rsiChart.addLineSeries({
+    color: '#2962ff',
+    lineWidth: 1.5,
+    priceLineVisible: false,
+    lastValueVisible: true,
+    crosshairMarkerRadius: 3,
+  });
+
+  // WMA (45) of RSI (14) — Red
+  rsiWma45Series = rsiChart.addLineSeries({
+    color: '#f23645',
+    lineWidth: 1.5,
+    priceLineVisible: false,
+    lastValueVisible: true,
+    crosshairMarkerRadius: 3,
+  });
+
+  // Horizontal RSI levels: 70, 60, 40, 30
   rsiSeries.createPriceLine({
     price: 70,
-    color: 'rgba(239, 83, 80, 0.55)',
+    color: 'rgba(120, 123, 134, 0.55)',
     lineWidth: 1,
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: true,
-    title: '70',
+    title: '',
+  });
+  rsiSeries.createPriceLine({
+    price: 60,
+    color: 'rgba(120, 123, 134, 0.35)',
+    lineWidth: 1,
+    lineStyle: LineStyle.Dotted,
+    axisLabelVisible: true,
+    title: '',
+  });
+  rsiSeries.createPriceLine({
+    price: 40,
+    color: 'rgba(120, 123, 134, 0.35)',
+    lineWidth: 1,
+    lineStyle: LineStyle.Dotted,
+    axisLabelVisible: true,
+    title: '',
   });
   rsiSeries.createPriceLine({
     price: 30,
-    color: 'rgba(38, 166, 154, 0.55)',
+    color: 'rgba(120, 123, 134, 0.55)',
     lineWidth: 1,
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: true,
-    title: '30',
+    title: '',
   });
+}
+
+function updateRsiLegend(targetTime = null) {
+  if (!state.indicators.rsi) return;
+  const rsiPt = targetTime
+    ? latestRsiPoints.find((p) => p.time === targetTime)
+    : latestRsiPoints.at(-1);
+  const emaPt = targetTime
+    ? latestRsiEma9Points.find((p) => p.time === targetTime)
+    : latestRsiEma9Points.at(-1);
+  const wmaPt = targetTime
+    ? latestRsiWma45Points.find((p) => p.time === targetTime)
+    : latestRsiWma45Points.at(-1);
+
+  els.legendRsiVal.textContent = rsiPt ? rsiPt.value.toFixed(2) : '--';
+  els.legendRsiEmaVal.textContent = emaPt ? emaPt.value.toFixed(2) : '--';
+  els.legendRsiWmaVal.textContent = wmaPt ? wmaPt.value.toFixed(2) : '--';
 }
 
 function clearIndicatorSeries() {
@@ -522,13 +609,17 @@ function renderAllData() {
     bbLowerSeries.setData(bb.lower);
   }
 
-  // RSI sub-pane visibility & data
+  // RSI sub-pane visibility & data (RSI 14 + EMA 9 of RSI + WMA 45 of RSI)
   els.rsiPaneWrap.classList.toggle('hidden', !state.indicators.rsi);
-  if (state.indicators.rsi && rsiSeries) {
-    const rsiData = calculateRSI(state.candles, 14);
-    rsiSeries.setData(rsiData);
-    const lastRsi = rsiData[rsiData.length - 1];
-    els.legendRsiVal.textContent = lastRsi ? lastRsi.value.toFixed(2) : '--';
+  if (state.indicators.rsi && rsiSeries && rsiEma9Series && rsiWma45Series) {
+    latestRsiPoints = calculateRSI(state.candles, 14);
+    latestRsiEma9Points = calculateEMAFromSeries(latestRsiPoints, 9);
+    latestRsiWma45Points = calculateWMAFromSeries(latestRsiPoints, 45);
+
+    rsiSeries.setData(latestRsiPoints);
+    rsiEma9Series.setData(latestRsiEma9Points);
+    rsiWma45Series.setData(latestRsiWma45Points);
+    updateRsiLegend();
   }
 
   updateIndicatorBadge();
@@ -601,7 +692,7 @@ async function loadSymbolData(symbol, interval) {
   }
 
   setLiveStatus('connecting');
-  const { candles, isLive } = await fetchHistoricalCandles(symbol, interval, 350);
+  const { candles, isLive } = await fetchHistoricalCandles(symbol, interval, 500);
   state.candles = candles;
   lastCandleRef.current = candles[candles.length - 1] || null;
 
@@ -659,12 +750,19 @@ async function loadSymbolData(symbol, interval) {
         const pt = calculateSMA(state.candles, 200).at(-1);
         if (pt) sma200Series.update(pt);
       }
-      if (state.indicators.rsi && rsiSeries) {
-        const pt = calculateRSI(state.candles, 14).at(-1);
-        if (pt) {
-          rsiSeries.update(pt);
-          els.legendRsiVal.textContent = pt.value.toFixed(2);
-        }
+      if (state.indicators.rsi && rsiSeries && rsiEma9Series && rsiWma45Series) {
+        latestRsiPoints = calculateRSI(state.candles, 14);
+        latestRsiEma9Points = calculateEMAFromSeries(latestRsiPoints, 9);
+        latestRsiWma45Points = calculateWMAFromSeries(latestRsiPoints, 45);
+
+        const lastRsi = latestRsiPoints.at(-1);
+        const lastEma = latestRsiEma9Points.at(-1);
+        const lastWma = latestRsiWma45Points.at(-1);
+
+        if (lastRsi) rsiSeries.update(lastRsi);
+        if (lastEma) rsiEma9Series.update(lastEma);
+        if (lastWma) rsiWma45Series.update(lastWma);
+        updateRsiLegend();
       }
 
       updateLegendWithLatest();
@@ -874,6 +972,7 @@ function bindEvents() {
         scaleMargins: { top: 0.12, bottom: 0.12 },
       },
     });
+    rsiSeries?.applyOptions({ color: getRsiMainColor(state.theme) });
   });
 
   // Sidebar Toggle
