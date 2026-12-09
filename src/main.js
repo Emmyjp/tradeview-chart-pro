@@ -582,54 +582,86 @@ function renderStrategyOverlays() {
     const first5mTime = state.candles[0]?.time ?? 0;
     const last5mTime = state.candles[state.candles.length - 1]?.time ?? Infinity;
 
-    // Only mark valid 3-phase 45m MH BUY / MH SELL completions within the 5m window (never mark 5m MH)
+    // 1. RSI pane ONLY: mark valid 3-phase 45m MH BUY / MH SELL under RSI (14, EMA 9, WMA 45)
     for (const m45 of mh45List) {
       const confirmTime = m45.completedTime + 2700;
       if (confirmTime < first5mTime || confirmTime > last5mTime) continue;
       const matched5m = state.candles.find((c) => c.time >= confirmTime);
       if (!matched5m) continue;
       const isBuy = m45.type === 'BUY';
-      priceMarkers.push({
+      rsiMarkers.push({
         time: matched5m.time,
         position: isBuy ? 'belowBar' : 'aboveBar',
         color: isBuy ? '#26a69a' : '#ef5350',
         shape: 'circle',
-        text: isBuy ? 'MH BUY 45m' : 'MH SELL 45m',
+        text: isBuy ? 'MH-B 45m' : 'MH-S 45m',
       });
     }
 
-    // Draw horizontal dashed wick breakout lines + Entry markers (5m MH is evaluated silently internally)
+    // 2. Price pane ONLY: Entry, SL, and Exit (TP / SL hit) — NO MH markers on price
+    const recentSignalsForLines = signals.slice(-25);
+    const lineSet = new Set(recentSignalsForLines.map((s) => s.id));
+
     for (const sig of signals) {
       const isBuy = sig.side === 'BUY';
-      const color = isBuy ? '#26a69a' : '#ef5350';
+      const entryColor = isBuy ? '#26a69a' : '#ef5350';
 
-      if (sig.breakoutFromTime < sig.entryTime) {
-        const line = mainChart.addLineSeries({
-          color,
-          lineWidth: 1.5,
-          lineStyle: LineStyle.Dashed,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        });
-        line.setData([
-          { time: sig.breakoutFromTime, value: sig.breakoutLevel },
-          { time: sig.entryTime, value: sig.breakoutLevel },
-        ]);
-        strategyLineSeries.push(line);
-      }
-
+      // Entry marker
       priceMarkers.push({
         time: sig.entryTime,
         position: isBuy ? 'belowBar' : 'aboveBar',
-        color,
+        color: entryColor,
         shape: isBuy ? 'arrowUp' : 'arrowDown',
-        text: `${sig.side} @ ${formatPrice(sig.entryPrice)}`,
+        text: `ENTRY ${sig.side} @ ${formatPrice(sig.entryPrice)}`,
       });
+
+      // Exit (ra lệnh) marker
+      if (sig.exitTime && sig.exitReason !== 'OPEN') {
+        const isWin = sig.exitReason === 'TP';
+        priceMarkers.push({
+          time: sig.exitTime,
+          position: isBuy ? 'aboveBar' : 'belowBar',
+          color: isWin ? '#00c853' : '#ff1744',
+          shape: 'circle',
+          text: isWin ? `OUT TP (+${sig.pnlR.toFixed(1)}R)` : `OUT SL (-1R)`,
+        });
+      }
+
+      // Draw SL horizontal dashed segment (Entry -> Exit or latest bar) for recent 25 trades
+      if (lineSet.has(sig.id)) {
+        const endTime = sig.exitTime || state.candles[state.candles.length - 1]?.time;
+        if (endTime && endTime > sig.entryTime) {
+          const slLine = mainChart.addLineSeries({
+            color: '#ef5350',
+            lineWidth: 1.25,
+            lineStyle: LineStyle.Dotted,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+          });
+          slLine.setData([
+            { time: sig.entryTime, value: sig.slPrice },
+            { time: endTime, value: sig.slPrice },
+          ]);
+          strategyLineSeries.push(slLine);
+        }
+
+        // If trade is still OPEN, show live SL price line on right axis
+        if (sig.exitReason === 'OPEN') {
+          pendingPriceLine = mainSeries.createPriceLine({
+            price: sig.slPrice,
+            color: '#ef5350',
+            lineWidth: 1.5,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `SL ${sig.side}`,
+          });
+        }
+      }
     }
 
-    // Draw pending wick breakout level if 45m MH is complete and waiting for 5m candle close
-    if (pendingSetup) {
+    // Draw pending breakout level if no open trade line is active and 45m MH is waiting for 5m close
+    if (pendingSetup && !pendingPriceLine) {
       const isBuy = pendingSetup.side === 'BUY';
       const color = isBuy ? '#26a69a' : '#ef5350';
       pendingPriceLine = mainSeries.createPriceLine({
@@ -638,25 +670,17 @@ function renderStrategyOverlays() {
         lineWidth: 1.5,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
-        title: isBuy ? 'CHỜ ĐÓNG NẾN > RÂU MH SELL' : 'CHỜ ĐÓNG NẾN < RÂU MH BUY',
+        title: isBuy ? 'CHỜ ENTRY BUY (> RÂU)' : 'CHỜ ENTRY SELL (< RÂU)',
       });
     }
   } else if (state.interval === '45m') {
-    // Mark valid 3-phase 45m MH BUY / MH SELL models on both Price & RSI panes
+    // On 45m: ONLY mark valid 3-phase 45m MH on the RSI pane (NEVER on price chart)
     for (const m45 of mh45List) {
       const isBuy = m45.type === 'BUY';
-      const color = isBuy ? '#26a69a' : '#ef5350';
-      priceMarkers.push({
-        time: m45.completedTime,
-        position: isBuy ? 'belowBar' : 'aboveBar',
-        color,
-        shape: isBuy ? 'arrowUp' : 'arrowDown',
-        text: isBuy ? 'MH BUY (45m)' : 'MH SELL (45m)',
-      });
       rsiMarkers.push({
         time: m45.completedTime,
         position: isBuy ? 'belowBar' : 'aboveBar',
-        color,
+        color: isBuy ? '#26a69a' : '#ef5350',
         shape: 'circle',
         text: isBuy ? 'MH-B' : 'MH-S',
       });
@@ -675,7 +699,7 @@ function renderStrategyPanel() {
   if (!state.mtfResult) {
     els.mhSignalCountBadge.textContent = '0';
     els.tabSignalCount.textContent = '0';
-    els.mhStatusText.textContent = 'Đang phân tích dữ liệu 45m & 5m...';
+    els.mhStatusText.textContent = 'Đang tải 5,000 nến & phân tích 45m → 5m...';
     els.mhSignalList.innerHTML = '';
     return;
   }
@@ -684,25 +708,32 @@ function renderStrategyPanel() {
   els.mhSignalCountBadge.textContent = String(signals.length);
   els.tabSignalCount.textContent = String(signals.length);
 
+  const closed = signals.filter((s) => s.exitReason !== 'OPEN');
+  const wins = closed.filter((s) => s.exitReason === 'TP').length;
+  const losses = closed.filter((s) => s.exitReason === 'SL').length;
+  const winrate = closed.length > 0 ? ((wins / closed.length) * 100).toFixed(1) : '0.0';
+  const netR = closed.reduce((acc, s) => acc + s.pnlR, 0);
+  const netRStr = `${netR >= 0 ? '+' : ''}${netR.toFixed(1)}R`;
+
   const last45 = mh45List.at(-1);
+  let statusHtml = `<div style="margin-bottom:4px;color:var(--text-secondary)">Dữ liệu: <strong style="color:var(--text-strong)">${state.mtfCandles5m.length.toLocaleString('en-US')}</strong> nến 5m · <strong>${mh45List.length}</strong> MH 45m</div>`;
+  statusHtml += `<div style="margin-bottom:6px">Lệnh: <strong>${signals.length}</strong> · Win: <span style="color:var(--bull);font-weight:700">${wins}</span> / Loss: <span style="color:var(--bear);font-weight:700">${losses}</span> (${winrate}%) · Net: <span class="mono" style="color:${netR >= 0 ? 'var(--bull)' : 'var(--bear)'};font-weight:700">${netRStr}</span></div>`;
+
   if (pendingSetup) {
     const isBuy = pendingSetup.side === 'BUY';
-    els.mhStatusText.innerHTML = `
-      <div><strong>45m:</strong> Đã hoàn thành <span style="color:${isBuy ? 'var(--bull)' : 'var(--bear)'};font-weight:700">MH ${pendingSetup.side}</span> (${formatDateTimeVN(pendingSetup.mh45.completedTime)})</div>
-      <div style="margin-top:4px"><strong>5m đang chờ:</strong> Đóng nến ${isBuy ? 'vượt lên trên' : 'xuống dưới'} râu <span class="mono" style="font-weight:700">${formatPrice(pendingSetup.breakoutLevel)}</span> (${isBuy ? 'MH SELL' : 'MH BUY'} 5m)</div>
+    statusHtml += `
+      <div><strong>Đang chờ 5m:</strong> Đóng nến ${isBuy ? 'trên' : 'dưới'} râu <span class="mono" style="font-weight:700">${formatPrice(pendingSetup.breakoutLevel)}</span> (MH ${pendingSetup.side} 45m)</div>
     `;
   } else if (last45) {
     const isBuy = last45.type === 'BUY';
-    els.mhStatusText.innerHTML = `
+    statusHtml += `
       <div><strong>MH 45m gần nhất:</strong> <span style="color:${isBuy ? 'var(--bull)' : 'var(--bear)'};font-weight:700">MH ${last45.type}</span> (${formatDateTimeVN(last45.completedTime)})</div>
-      <div style="margin-top:4px;color:var(--text-secondary)">Tổng MH 45m thỏa mãn: ${mh45List.length} · Entry 5m: ${signals.length}</div>
     `;
-  } else {
-    els.mhStatusText.textContent = 'Chưa phát hiện Mô Hình (MH) 45m thỏa mãn 3 pha & ngoài vùng 40–60 trong cửa sổ hiện tại.';
   }
+  els.mhStatusText.innerHTML = statusHtml;
 
   if (signals.length === 0) {
-    els.mhSignalList.innerHTML = `<div class="mh-empty">Chưa có lệnh Entry 5m đóng nến phá râu trong 3 ngày gần nhất của ${state.symbol}.</div>`;
+    els.mhSignalList.innerHTML = `<div class="mh-empty">Chưa có lệnh Entry 5m đóng nến phá râu trong ${state.mtfCandles5m.length} nến gần nhất của ${state.symbol}.</div>`;
     return;
   }
 
@@ -710,7 +741,19 @@ function renderStrategyPanel() {
     .reverse()
     .map((sig) => {
       const cls = sig.side === 'BUY' ? 'buy' : 'sell';
-      const wickLabel = sig.side === 'BUY' ? 'Râu cao MH SELL 5m' : 'Râu thấp MH BUY 5m';
+      const exitColor =
+        sig.exitReason === 'TP'
+          ? 'var(--bull)'
+          : sig.exitReason === 'SL'
+          ? 'var(--bear)'
+          : 'var(--warn)';
+      const exitLabel =
+        sig.exitReason === 'TP'
+          ? `TP (+${sig.pnlR.toFixed(1)}R) @ ${formatPrice(sig.exitPrice)}`
+          : sig.exitReason === 'SL'
+          ? `SL (-1.0R) @ ${formatPrice(sig.exitPrice)}`
+          : `Đang chạy (${sig.pnlR >= 0 ? '+' : ''}${sig.pnlR.toFixed(1)}R)`;
+
       return `
         <div class="tv-mh-card ${cls}" data-entry-time="${sig.entryTime}">
           <div class="mh-card-top">
@@ -718,16 +761,16 @@ function renderStrategyPanel() {
             <span class="mono mh-card-time">${formatDateTimeVN(sig.entryTime)}</span>
           </div>
           <div class="mh-card-row">
-            <span>Giá đóng nến Entry</span>
+            <span>Entry (Đóng nến)</span>
             <span class="mono">${formatPrice(sig.entryPrice)}</span>
           </div>
           <div class="mh-card-row">
-            <span>${wickLabel}</span>
-            <span class="mono">${formatPrice(sig.breakoutLevel)}</span>
+            <span>Stop Loss (SL)</span>
+            <span class="mono" style="color:var(--bear)">${formatPrice(sig.slPrice)}</span>
           </div>
           <div class="mh-card-row">
-            <span>Xác nhận MH 45m</span>
-            <span class="mono">${formatDateTimeVN(sig.mh45.completedTime)}</span>
+            <span>Ra lệnh (Exit)</span>
+            <span class="mono" style="color:${exitColor}">${exitLabel}</span>
           </div>
         </div>
       `;
@@ -742,12 +785,12 @@ async function refreshMultiTimeframeStrategy(symbol) {
   }
 
   const [res45, res5] = await Promise.all([
-    state.interval === '45m' && state.candles.length >= 250
+    state.interval === '45m' && state.candles.length >= 700
       ? Promise.resolve({ candles: state.candles })
-      : fetchHistoricalCandles(symbol, '45m', 300),
-    state.interval === '5m' && state.candles.length >= 800
+      : fetchHistoricalCandles(symbol, '45m', 750),
+    state.interval === '5m' && state.candles.length >= 4500
       ? Promise.resolve({ candles: state.candles })
-      : fetchHistoricalCandles(symbol, '5m', 1000),
+      : fetchHistoricalCandles(symbol, '5m', 5000),
   ]);
 
   if (symbol !== state.symbol) return;
@@ -938,14 +981,21 @@ async function loadSymbolData(symbol, interval) {
   }
 
   setLiveStatus('connecting');
-  const fetchLimit = interval === '5m' ? 1000 : interval === '45m' ? 300 : 500;
+  const fetchLimit = interval === '45m' ? 1500 : 5000;
   const { candles, isLive } = await fetchHistoricalCandles(symbol, interval, fetchLimit);
   state.candles = candles;
   lastCandleRef.current = candles[candles.length - 1] || null;
 
   setupMainSeries();
   renderAllData();
-  mainChart.timeScale().fitContent();
+  if (candles.length > 200) {
+    mainChart.timeScale().setVisibleLogicalRange({
+      from: candles.length - 180,
+      to: candles.length + 10,
+    });
+  } else {
+    mainChart.timeScale().fitContent();
+  }
   if (state.indicators.rsi) {
     const range = mainChart.timeScale().getVisibleLogicalRange();
     if (range) rsiChart.timeScale().setVisibleLogicalRange(range);
@@ -970,7 +1020,7 @@ async function loadSymbolData(symbol, interval) {
         state.candles[lastIdx] = updatedCandle;
       } else if (updatedCandle.time > state.candles[lastIdx].time) {
         state.candles.push(updatedCandle);
-        if (state.candles.length > 1000) state.candles.shift();
+        if (state.candles.length > 5200) state.candles.shift();
         // A candle just closed -> re-evaluate MH 45m -> 5m signals on candle close
         if (state.mhEnabled && (state.interval === '5m' || state.interval === '45m')) {
           refreshMultiTimeframeStrategy(state.symbol);

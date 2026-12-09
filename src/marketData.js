@@ -102,35 +102,68 @@ export function aggregateCandles(candles, targetSeconds) {
 }
 
 /**
- * Fetch historical klines from Binance REST API (with simulated fallback)
+ * Fetch paginated historical klines from Binance REST API (up to 5000+ candles)
  * Supports custom '45m' by fetching 15m candles and aggregating 3x15m buckets.
+ * Automatically falls back to realistic simulated data if offline/blocked.
  */
-export async function fetchHistoricalCandles(symbol, interval = '15m', limit = 350) {
+export async function fetchHistoricalCandles(symbol, interval = '5m', limit = 5000) {
   const is45m = interval === '45m';
   const fetchInterval = is45m ? '15m' : interval;
-  const fetchLimit = is45m ? Math.min(1000, limit * 3) : Math.min(1000, limit);
+  const targetRawCount = is45m ? limit * 3 : limit;
+  const batchSize = 1000;
+  const maxRequests = Math.min(16, Math.ceil(targetRawCount / batchSize));
 
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 7000);
-    const url = `${BINANCE_REST}/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(fetchInterval)}&limit=${fetchLimit}`;
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
+    let allRaw = [];
+    let endTime = null;
 
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data) || data.length === 0) throw new Error('Empty klines');
+    for (let req = 0; req < maxRequests; req++) {
+      const remaining = targetRawCount - allRaw.length;
+      if (remaining <= 0) break;
 
-    const rawCandles = data.map((k) => ({
-      time: Math.floor(k[0] / 1000),
-      open: parseFloat(k[1]),
-      high: parseFloat(k[2]),
-      low: parseFloat(k[3]),
-      close: parseFloat(k[4]),
-      volume: parseFloat(k[5]),
-    }));
+      const currentLimit = Math.min(batchSize, remaining);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      let url = `${BINANCE_REST}/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(fetchInterval)}&limit=${currentLimit}`;
+      if (endTime !== null) {
+        url += `&endTime=${endTime}`;
+      }
 
-    const candles = is45m ? aggregateCandles(rawCandles, 2700) : rawCandles;
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeout);
+
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!Array.isArray(data) || data.length === 0) break;
+
+      const batch = data.map((k) => ({
+        time: Math.floor(k[0] / 1000),
+        open: parseFloat(k[1]),
+        high: parseFloat(k[2]),
+        low: parseFloat(k[3]),
+        close: parseFloat(k[4]),
+        volume: parseFloat(k[5]),
+      }));
+
+      allRaw = batch.concat(allRaw);
+      endTime = data[0][0] - 1;
+
+      if (data.length < currentLimit) break;
+    }
+
+    if (allRaw.length === 0) throw new Error('Empty klines');
+
+    // Deduplicate by timestamp and sort ascending
+    const dedupMap = new Map();
+    for (const c of allRaw) {
+      dedupMap.set(c.time, c);
+    }
+    const rawCandles = Array.from(dedupMap.values()).sort((a, b) => a.time - b.time);
+
+    let candles = is45m ? aggregateCandles(rawCandles, 2700) : rawCandles;
+    if (candles.length > limit) {
+      candles = candles.slice(candles.length - limit);
+    }
     return { candles, isLive: true };
   } catch (err) {
     console.warn(`[MarketData] Falling back to simulated data for ${symbol} (${interval}):`, err.message);

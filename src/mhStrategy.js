@@ -219,6 +219,93 @@ export function detectMHModels(candles, options = {}) {
 }
 
 /**
+ * Simulate SL & Exit (TP 2R or SL hit) on subsequent 5m candles for a triggered entry.
+ */
+function resolveTradeLifecycle(candles5m, entryIndex, side, entryPrice, targetMh5, rrRatio = 2.0) {
+  // Determine structural SL from the swing extreme between the 5m opposite MH start and the entry bar
+  const searchStart = Math.max(0, targetMh5.startIndex);
+  let slPrice;
+
+  if (side === 'BUY') {
+    let swingLow = Infinity;
+    for (let k = searchStart; k <= entryIndex; k++) {
+      if (candles5m[k].low < swingLow) swingLow = candles5m[k].low;
+    }
+    slPrice = swingLow < entryPrice ? swingLow : entryPrice * 0.996;
+  } else {
+    let swingHigh = -Infinity;
+    for (let k = searchStart; k <= entryIndex; k++) {
+      if (candles5m[k].high > swingHigh) swingHigh = candles5m[k].high;
+    }
+    slPrice = swingHigh > entryPrice ? swingHigh : entryPrice * 1.004;
+  }
+
+  const risk = Math.abs(entryPrice - slPrice);
+  const tpPrice = side === 'BUY' ? entryPrice + risk * rrRatio : entryPrice - risk * rrRatio;
+
+  let exitIndex = null;
+  let exitTime = null;
+  let exitPrice = null;
+  let exitReason = 'OPEN';
+  let pnlR = 0;
+
+  for (let k = entryIndex + 1; k < candles5m.length; k++) {
+    const bar = candles5m[k];
+    if (side === 'BUY') {
+      // Conservative order: check SL first if both hit in same candle
+      if (bar.low <= slPrice) {
+        exitIndex = k;
+        exitTime = bar.time;
+        exitPrice = slPrice;
+        exitReason = 'SL';
+        pnlR = -1;
+        break;
+      }
+      if (bar.high >= tpPrice) {
+        exitIndex = k;
+        exitTime = bar.time;
+        exitPrice = tpPrice;
+        exitReason = 'TP';
+        pnlR = rrRatio;
+        break;
+      }
+    } else {
+      if (bar.high >= slPrice) {
+        exitIndex = k;
+        exitTime = bar.time;
+        exitPrice = slPrice;
+        exitReason = 'SL';
+        pnlR = -1;
+        break;
+      }
+      if (bar.low <= tpPrice) {
+        exitIndex = k;
+        exitTime = bar.time;
+        exitPrice = tpPrice;
+        exitReason = 'TP';
+        pnlR = rrRatio;
+        break;
+      }
+    }
+  }
+
+  if (exitReason === 'OPEN' && risk > 0) {
+    const lastClose = candles5m[candles5m.length - 1].close;
+    pnlR = side === 'BUY' ? (lastClose - entryPrice) / risk : (entryPrice - lastClose) / risk;
+  }
+
+  return {
+    slPrice,
+    tpPrice,
+    exitIndex,
+    exitTime,
+    exitPrice,
+    exitReason,
+    pnlR,
+  };
+}
+
+/**
  * Multi-Timeframe Strategy Analyzer (45m MH -> 5m Opposite MH Wick Breakout on Candle Close)
  */
 export function analyzeMultiTimeframeSignals(candles45m, candles5m) {
@@ -266,15 +353,18 @@ export function analyzeMultiTimeframeSignals(candles45m, candles5m) {
 
       // STRICT RULE: 5m candle CLOSES above the highest wick of the prior 5m MH SELL
       if (candle.close > breakoutLevel && prevCandle.close <= breakoutLevel) {
+        const trade = resolveTradeLifecycle(candles5m, i, 'BUY', candle.close, targetMh5, 2.0);
         signals.push({
           id: `BUY_${candle.time}`,
           side: 'BUY',
+          entryIndex: i,
           entryTime: candle.time,
           entryPrice: candle.close,
           breakoutLevel,
           breakoutFromTime: targetMh5.highestHighTime,
           mh45: active45,
           mh5: targetMh5,
+          ...trade,
         });
         used45Ids.add(active45.id);
       }
@@ -293,15 +383,18 @@ export function analyzeMultiTimeframeSignals(candles45m, candles5m) {
 
       // STRICT RULE: 5m candle CLOSES below the lowest wick of the prior 5m MH BUY
       if (candle.close < breakoutLevel && prevCandle.close >= breakoutLevel) {
+        const trade = resolveTradeLifecycle(candles5m, i, 'SELL', candle.close, targetMh5, 2.0);
         signals.push({
           id: `SELL_${candle.time}`,
           side: 'SELL',
+          entryIndex: i,
           entryTime: candle.time,
           entryPrice: candle.close,
           breakoutLevel,
           breakoutFromTime: targetMh5.lowestLowTime,
           mh45: active45,
           mh5: targetMh5,
+          ...trade,
         });
         used45Ids.add(active45.id);
       }
