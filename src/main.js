@@ -16,7 +16,6 @@ import {
   calculateWMAFromSeries,
 } from './indicators.js';
 import {
-  detectMHModels,
   analyzeMultiTimeframeSignals,
 } from './mhStrategy.js';
 
@@ -575,17 +574,35 @@ function renderStrategyOverlays() {
     return;
   }
 
-  const { mh45List, mh5List, signals, pendingSetup } = state.mtfResult;
+  const { mh45List, signals, pendingSetup } = state.mtfResult;
   const priceMarkers = [...state.markers];
   const rsiMarkers = [];
 
   if (state.interval === '5m') {
-    // Draw horizontal dashed wick breakout lines + Entry markers for confirmed 5m close breakouts
+    const first5mTime = state.candles[0]?.time ?? 0;
+    const last5mTime = state.candles[state.candles.length - 1]?.time ?? Infinity;
+
+    // Only mark valid 3-phase 45m MH BUY / MH SELL completions within the 5m window (never mark 5m MH)
+    for (const m45 of mh45List) {
+      const confirmTime = m45.completedTime + 2700;
+      if (confirmTime < first5mTime || confirmTime > last5mTime) continue;
+      const matched5m = state.candles.find((c) => c.time >= confirmTime);
+      if (!matched5m) continue;
+      const isBuy = m45.type === 'BUY';
+      priceMarkers.push({
+        time: matched5m.time,
+        position: isBuy ? 'belowBar' : 'aboveBar',
+        color: isBuy ? '#26a69a' : '#ef5350',
+        shape: 'circle',
+        text: isBuy ? 'MH BUY 45m' : 'MH SELL 45m',
+      });
+    }
+
+    // Draw horizontal dashed wick breakout lines + Entry markers (5m MH is evaluated silently internally)
     for (const sig of signals) {
       const isBuy = sig.side === 'BUY';
       const color = isBuy ? '#26a69a' : '#ef5350';
 
-      // Segment from prior 5m opposite MH wick to the breakout close candle
       if (sig.breakoutFromTime < sig.entryTime) {
         const line = mainChart.addLineSeries({
           color,
@@ -624,17 +641,6 @@ function renderStrategyOverlays() {
         title: isBuy ? 'CHỜ ĐÓNG NẾN > RÂU MH SELL' : 'CHỜ ĐÓNG NẾN < RÂU MH BUY',
       });
     }
-
-    // Mark detected 5m MH models on RSI pane
-    for (const m5 of mh5List) {
-      rsiMarkers.push({
-        time: m5.completedTime,
-        position: m5.type === 'BUY' ? 'belowBar' : 'aboveBar',
-        color: m5.type === 'BUY' ? '#26a69a' : '#ef5350',
-        shape: 'circle',
-        text: m5.type === 'BUY' ? 'MH-B' : 'MH-S',
-      });
-    }
   } else if (state.interval === '45m') {
     // Mark valid 3-phase 45m MH BUY / MH SELL models on both Price & RSI panes
     for (const m45 of mh45List) {
@@ -653,18 +659,6 @@ function renderStrategyOverlays() {
         color,
         shape: 'circle',
         text: isBuy ? 'MH-B' : 'MH-S',
-      });
-    }
-  } else {
-    // For other timeframes, display 3-phase MH models of the current chart on RSI pane
-    const localModels = detectMHModels(state.candles);
-    for (const m of localModels) {
-      rsiMarkers.push({
-        time: m.completedTime,
-        position: m.type === 'BUY' ? 'belowBar' : 'aboveBar',
-        color: m.type === 'BUY' ? '#26a69a' : '#ef5350',
-        shape: 'circle',
-        text: m.type === 'BUY' ? 'MH-B' : 'MH-S',
       });
     }
   }
