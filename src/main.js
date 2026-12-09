@@ -1,0 +1,1011 @@
+import { createChart, CrosshairMode, LineStyle, PriceScaleMode } from 'lightweight-charts';
+import {
+  SYMBOLS,
+  getSymbolMeta,
+  fetchHistoricalCandles,
+  fetchWatchlistTickers,
+  subscribeKline,
+  subscribeWatchlistStream,
+} from './marketData.js';
+import {
+  calculateEMA,
+  calculateSMA,
+  calculateBollingerBands,
+  calculateRSI,
+} from './indicators.js';
+
+// Crisp inline SVG icons (TradingView style)
+const ICONS = {
+  candles: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 4v3m0 10v3m-2-13h4v10H7zM17 2v4m0 10v6m-2-16h4v10h-4z"/></svg>`,
+  indicators: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>`,
+  camera: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>`,
+  sun: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
+  moon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+  sidebar: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`,
+  crosshair: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/></svg>`,
+  hline: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h18"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>`,
+  marker: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`,
+  fit: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`,
+  trash: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18m-2 0v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6m3 0V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
+};
+
+// Application State
+const state = {
+  symbol: 'BTCUSDT',
+  interval: '15m',
+  chartType: 'candlestick',
+  theme: 'dark',
+  tool: 'crosshair',
+  logScale: false,
+  autoScale: true,
+  indicators: {
+    volume: true,
+    ema20: true,
+    ema50: false,
+    sma200: false,
+    bb: false,
+    rsi: true,
+  },
+  candles: [],
+  tickers: new Map(),
+  priceLines: [],
+  markers: [],
+};
+
+// Chart & Series References
+let mainChart = null;
+let rsiChart = null;
+let mainSeries = null;
+let volumeSeries = null;
+let ema20Series = null;
+let ema50Series = null;
+let sma200Series = null;
+let bbUpperSeries = null;
+let bbMidSeries = null;
+let bbLowerSeries = null;
+let rsiSeries = null;
+
+let unsubscribeKline = null;
+let unsubscribeWatchlist = null;
+let isSyncingRange = false;
+const lastCandleRef = { current: null };
+
+// DOM Elements
+const els = {
+  activeSymbolName: document.getElementById('activeSymbolName'),
+  timeframeGroup: document.getElementById('timeframeGroup'),
+  chartTypeDropdown: document.getElementById('chartTypeDropdown'),
+  chartTypeBtn: document.getElementById('chartTypeBtn'),
+  chartTypeIcon: document.getElementById('chartTypeIcon'),
+  chartTypeLabel: document.getElementById('chartTypeLabel'),
+  chartTypeMenu: document.getElementById('chartTypeMenu'),
+  indicatorsDropdown: document.getElementById('indicatorsDropdown'),
+  indicatorsBtn: document.getElementById('indicatorsBtn'),
+  indicatorsIcon: document.getElementById('indicatorsIcon'),
+  indicatorsMenu: document.getElementById('indicatorsMenu'),
+  indicatorCountBadge: document.getElementById('indicatorCountBadge'),
+  liveStatus: document.getElementById('liveStatus'),
+  liveStatusText: document.getElementById('liveStatusText'),
+  screenshotBtn: document.getElementById('screenshotBtn'),
+  themeToggleBtn: document.getElementById('themeToggleBtn'),
+  sidebarToggleBtn: document.getElementById('sidebarToggleBtn'),
+  rightSidebar: document.getElementById('rightSidebar'),
+  mainChartContainer: document.getElementById('mainChartContainer'),
+  rsiPaneWrap: document.getElementById('rsiPaneWrap'),
+  rsiChartContainer: document.getElementById('rsiChartContainer'),
+  legendSymbol: document.getElementById('legendSymbol'),
+  legendTf: document.getElementById('legendTf'),
+  legendO: document.getElementById('legendO'),
+  legendH: document.getElementById('legendH'),
+  legendL: document.getElementById('legendL'),
+  legendC: document.getElementById('legendC'),
+  legendChg: document.getElementById('legendChg'),
+  legendIndicators: document.getElementById('legendIndicators'),
+  legendRsiVal: document.getElementById('legendRsiVal'),
+  toolHint: document.getElementById('toolHint'),
+  fitContentBtn: document.getElementById('fitContentBtn'),
+  clearDrawingsBtn: document.getElementById('clearDrawingsBtn'),
+  clockDisplay: document.getElementById('clockDisplay'),
+  logScaleBtn: document.getElementById('logScaleBtn'),
+  autoScaleBtn: document.getElementById('autoScaleBtn'),
+  watchlistFilter: document.getElementById('watchlistFilter'),
+  watchlistBody: document.getElementById('watchlistBody'),
+  detailSymbol: document.getElementById('detailSymbol'),
+  detailDesc: document.getElementById('detailDesc'),
+  detailPrice: document.getElementById('detailPrice'),
+  detailPct: document.getElementById('detailPct'),
+  detailHigh: document.getElementById('detailHigh'),
+  detailLow: document.getElementById('detailLow'),
+  detailVol: document.getElementById('detailVol'),
+  detailQuoteVol: document.getElementById('detailQuoteVol'),
+  symbolBtn: document.getElementById('symbolBtn'),
+  symbolModal: document.getElementById('symbolModal'),
+  symbolModalBackdrop: document.getElementById('symbolModalBackdrop'),
+  closeSymbolModal: document.getElementById('closeSymbolModal'),
+  modalSearchInput: document.getElementById('modalSearchInput'),
+  modalSymbolList: document.getElementById('modalSymbolList'),
+};
+
+function formatPrice(val, symbol = state.symbol) {
+  if (val == null || Number.isNaN(val)) return '--';
+  const meta = getSymbolMeta(symbol);
+  return val.toLocaleString('en-US', {
+    minimumFractionDigits: meta.decimals,
+    maximumFractionDigits: meta.decimals,
+  });
+}
+
+function formatCompact(val) {
+  if (val == null || Number.isNaN(val)) return '--';
+  if (val >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
+  if (val >= 1e6) return `${(val / 1e6).toFixed(2)}M`;
+  if (val >= 1e3) return `${(val / 1e3).toFixed(2)}K`;
+  return val.toFixed(2);
+}
+
+function getThemeOptions(theme) {
+  const isDark = theme === 'dark';
+  return {
+    layout: {
+      background: { color: isDark ? '#131722' : '#ffffff' },
+      textColor: isDark ? '#d1d4dc' : '#131722',
+      fontFamily: "'Inter', -apple-system, sans-serif",
+      fontSize: 12,
+    },
+    grid: {
+      vertLines: { color: isDark ? '#1f2430' : '#f0f3fa' },
+      horzLines: { color: isDark ? '#1f2430' : '#f0f3fa' },
+    },
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: {
+        color: isDark ? '#758696' : '#9598a1',
+        width: 1,
+        style: LineStyle.Dashed,
+        labelBackgroundColor: '#2962ff',
+      },
+      horzLine: {
+        color: isDark ? '#758696' : '#9598a1',
+        width: 1,
+        style: LineStyle.Dashed,
+        labelBackgroundColor: '#2962ff',
+      },
+    },
+    rightPriceScale: {
+      borderColor: isDark ? '#2a2e39' : '#e0e3eb',
+      autoScale: state.autoScale,
+      mode: state.logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+    },
+    timeScale: {
+      borderColor: isDark ? '#2a2e39' : '#e0e3eb',
+      timeVisible: true,
+      secondsVisible: false,
+      rightOffset: 8,
+    },
+  };
+}
+
+function initIcons() {
+  els.chartTypeIcon.innerHTML = ICONS.candles;
+  els.indicatorsIcon.innerHTML = ICONS.indicators;
+  els.screenshotBtn.innerHTML = ICONS.camera;
+  els.themeToggleBtn.innerHTML = ICONS.sun;
+  els.sidebarToggleBtn.innerHTML = ICONS.sidebar;
+
+  document.querySelector('[data-tool="crosshair"]').innerHTML = ICONS.crosshair;
+  document.querySelector('[data-tool="hline"]').innerHTML = ICONS.hline;
+  document.querySelector('[data-tool="marker"]').innerHTML = ICONS.marker;
+  els.fitContentBtn.innerHTML = ICONS.fit;
+  els.clearDrawingsBtn.innerHTML = ICONS.trash;
+}
+
+function initCharts() {
+  const opts = getThemeOptions(state.theme);
+
+  mainChart = createChart(els.mainChartContainer, {
+    ...opts,
+    width: els.mainChartContainer.clientWidth,
+    height: els.mainChartContainer.clientHeight,
+  });
+
+  rsiChart = createChart(els.rsiChartContainer, {
+    ...opts,
+    width: els.rsiChartContainer.clientWidth,
+    height: els.rsiChartContainer.clientHeight,
+    rightPriceScale: {
+      borderColor: opts.rightPriceScale.borderColor,
+      scaleMargins: { top: 0.12, bottom: 0.12 },
+    },
+    timeScale: {
+      ...opts.timeScale,
+      visible: true,
+    },
+  });
+
+  // Synchronize time scales between mainChart and rsiChart
+  mainChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    if (isSyncingRange || !range || !state.indicators.rsi) return;
+    isSyncingRange = true;
+    rsiChart.timeScale().setVisibleLogicalRange(range);
+    isSyncingRange = false;
+  });
+
+  rsiChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    if (isSyncingRange || !range) return;
+    isSyncingRange = true;
+    mainChart.timeScale().setVisibleLogicalRange(range);
+    isSyncingRange = false;
+  });
+
+  // Crosshair legend updates
+  mainChart.subscribeCrosshairMove((param) => {
+    if (!param || !param.time || !mainSeries) {
+      updateLegendWithLatest();
+      return;
+    }
+    const candle = state.candles.find((c) => c.time === param.time);
+    if (candle) {
+      renderLegend(candle, param.seriesData);
+    }
+  });
+
+  // Click handler for drawing tools (Horizontal Line & Marker)
+  mainChart.subscribeClick((param) => {
+    if (!mainSeries || !param.point) return;
+
+    if (state.tool === 'hline') {
+      const price = mainSeries.coordinateToPrice(param.point.y);
+      if (price != null) {
+        const line = mainSeries.createPriceLine({
+          price,
+          color: '#2962ff',
+          lineWidth: 1.5,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `Level ${formatPrice(price)}`,
+        });
+        state.priceLines.push(line);
+        setActiveTool('crosshair');
+      }
+    } else if (state.tool === 'marker' && param.time) {
+      const clickedCandle = state.candles.find((c) => c.time === param.time);
+      const isBull = clickedCandle ? clickedCandle.close >= clickedCandle.open : true;
+      state.markers.push({
+        time: param.time,
+        position: isBull ? 'belowBar' : 'aboveBar',
+        color: '#2962ff',
+        shape: isBull ? 'arrowUp' : 'arrowDown',
+        text: `Note ${formatPrice(clickedCandle?.close ?? 0)}`,
+      });
+      state.markers.sort((a, b) => a.time - b.time);
+      mainSeries.setMarkers(state.markers);
+      setActiveTool('crosshair');
+    }
+  });
+
+  // Responsive ResizeObserver
+  const resizeObserver = new ResizeObserver(() => {
+    if (mainChart && els.mainChartContainer.clientWidth > 0) {
+      mainChart.applyOptions({
+        width: els.mainChartContainer.clientWidth,
+        height: els.mainChartContainer.clientHeight,
+      });
+    }
+    if (rsiChart && els.rsiChartContainer.clientWidth > 0 && state.indicators.rsi) {
+      rsiChart.applyOptions({
+        width: els.rsiChartContainer.clientWidth,
+        height: els.rsiChartContainer.clientHeight,
+      });
+    }
+  });
+  resizeObserver.observe(els.mainChartContainer);
+  resizeObserver.observe(els.rsiChartContainer);
+
+  setupMainSeries();
+  setupRsiSeries();
+}
+
+function setupMainSeries() {
+  if (mainSeries) {
+    mainChart.removeSeries(mainSeries);
+    mainSeries = null;
+  }
+  state.priceLines = [];
+  state.markers = [];
+
+  const bull = '#26a69a';
+  const bear = '#ef5350';
+  const meta = getSymbolMeta(state.symbol);
+  const priceFormat = {
+    type: 'price',
+    precision: meta.decimals,
+    minMove: Number((1 / Math.pow(10, meta.decimals)).toFixed(meta.decimals)),
+  };
+
+  switch (state.chartType) {
+    case 'hollow':
+      mainSeries = mainChart.addCandlestickSeries({
+        upColor: 'transparent',
+        downColor: bear,
+        borderUpColor: bull,
+        borderDownColor: bear,
+        wickUpColor: bull,
+        wickDownColor: bear,
+        priceFormat,
+      });
+      break;
+    case 'bar':
+      mainSeries = mainChart.addBarSeries({
+        upColor: bull,
+        downColor: bear,
+        priceFormat,
+      });
+      break;
+    case 'line':
+      mainSeries = mainChart.addLineSeries({
+        color: '#2962ff',
+        lineWidth: 2,
+        priceFormat,
+      });
+      break;
+    case 'area':
+      mainSeries = mainChart.addAreaSeries({
+        lineColor: '#2962ff',
+        topColor: 'rgba(41, 98, 255, 0.35)',
+        bottomColor: 'rgba(41, 98, 255, 0.02)',
+        lineWidth: 2,
+        priceFormat,
+      });
+      break;
+    case 'candlestick':
+    default:
+      mainSeries = mainChart.addCandlestickSeries({
+        upColor: bull,
+        downColor: bear,
+        borderVisible: false,
+        wickUpColor: bull,
+        wickDownColor: bear,
+        priceFormat,
+      });
+      break;
+  }
+}
+
+function setupRsiSeries() {
+  if (rsiSeries) {
+    rsiChart.removeSeries(rsiSeries);
+    rsiSeries = null;
+  }
+  rsiSeries = rsiChart.addLineSeries({
+    color: '#ec4899',
+    lineWidth: 1.75,
+    priceLineVisible: false,
+  });
+
+  rsiSeries.createPriceLine({
+    price: 70,
+    color: 'rgba(239, 83, 80, 0.55)',
+    lineWidth: 1,
+    lineStyle: LineStyle.Dashed,
+    axisLabelVisible: true,
+    title: '70',
+  });
+  rsiSeries.createPriceLine({
+    price: 30,
+    color: 'rgba(38, 166, 154, 0.55)',
+    lineWidth: 1,
+    lineStyle: LineStyle.Dashed,
+    axisLabelVisible: true,
+    title: '30',
+  });
+}
+
+function clearIndicatorSeries() {
+  const list = [
+    volumeSeries,
+    ema20Series,
+    ema50Series,
+    sma200Series,
+    bbUpperSeries,
+    bbMidSeries,
+    bbLowerSeries,
+  ];
+  for (const s of list) {
+    if (s) {
+      try {
+        mainChart.removeSeries(s);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  volumeSeries = null;
+  ema20Series = null;
+  ema50Series = null;
+  sma200Series = null;
+  bbUpperSeries = null;
+  bbMidSeries = null;
+  bbLowerSeries = null;
+}
+
+function formatSeriesPoint(candle) {
+  if (state.chartType === 'line' || state.chartType === 'area') {
+    return { time: candle.time, value: candle.close };
+  }
+  return {
+    time: candle.time,
+    open: candle.open,
+    high: candle.high,
+    low: candle.low,
+    close: candle.close,
+  };
+}
+
+function renderAllData() {
+  if (!mainSeries || !state.candles.length) return;
+
+  mainSeries.setData(state.candles.map(formatSeriesPoint));
+
+  // Rebuild indicators
+  clearIndicatorSeries();
+
+  if (state.indicators.volume) {
+    volumeSeries = mainChart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: '',
+    });
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+    volumeSeries.setData(
+      state.candles.map((c) => ({
+        time: c.time,
+        value: c.volume,
+        color: c.close >= c.open ? 'rgba(38, 166, 154, 0.42)' : 'rgba(239, 83, 80, 0.42)',
+      }))
+    );
+  }
+
+  if (state.indicators.ema20) {
+    ema20Series = mainChart.addLineSeries({
+      color: '#f59e0b',
+      lineWidth: 1.5,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    ema20Series.setData(calculateEMA(state.candles, 20));
+  }
+
+  if (state.indicators.ema50) {
+    ema50Series = mainChart.addLineSeries({
+      color: '#3b82f6',
+      lineWidth: 1.5,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    ema50Series.setData(calculateEMA(state.candles, 50));
+  }
+
+  if (state.indicators.sma200) {
+    sma200Series = mainChart.addLineSeries({
+      color: '#a855f7',
+      lineWidth: 1.75,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    sma200Series.setData(calculateSMA(state.candles, 200));
+  }
+
+  if (state.indicators.bb) {
+    const bb = calculateBollingerBands(state.candles, 20, 2);
+    bbUpperSeries = mainChart.addLineSeries({
+      color: 'rgba(6, 182, 212, 0.75)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    bbMidSeries = mainChart.addLineSeries({
+      color: 'rgba(6, 182, 212, 0.45)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    bbLowerSeries = mainChart.addLineSeries({
+      color: 'rgba(6, 182, 212, 0.75)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    bbUpperSeries.setData(bb.upper);
+    bbMidSeries.setData(bb.middle);
+    bbLowerSeries.setData(bb.lower);
+  }
+
+  // RSI sub-pane visibility & data
+  els.rsiPaneWrap.classList.toggle('hidden', !state.indicators.rsi);
+  if (state.indicators.rsi && rsiSeries) {
+    const rsiData = calculateRSI(state.candles, 14);
+    rsiSeries.setData(rsiData);
+    const lastRsi = rsiData[rsiData.length - 1];
+    els.legendRsiVal.textContent = lastRsi ? lastRsi.value.toFixed(2) : '--';
+  }
+
+  updateIndicatorBadge();
+  updateLegendWithLatest();
+}
+
+function updateIndicatorBadge() {
+  const activeCount = Object.values(state.indicators).filter(Boolean).length;
+  els.indicatorCountBadge.textContent = String(activeCount);
+}
+
+function renderLegend(candle, seriesDataMap = null) {
+  if (!candle) return;
+  els.legendSymbol.textContent = state.symbol;
+  els.legendTf.textContent = state.interval.toUpperCase();
+  els.legendO.textContent = formatPrice(candle.open);
+  els.legendH.textContent = formatPrice(candle.high);
+  els.legendL.textContent = formatPrice(candle.low);
+  els.legendC.textContent = formatPrice(candle.close);
+
+  const diff = candle.close - candle.open;
+  const pct = candle.open ? (diff / candle.open) * 100 : 0;
+  const sign = diff >= 0 ? '+' : '';
+  els.legendChg.textContent = `${sign}${formatPrice(diff)} (${sign}${pct.toFixed(2)}%)`;
+  els.legendChg.className = `mono legend-chg ${diff >= 0 ? 'up' : 'down'}`;
+
+  const pills = [];
+  if (state.indicators.volume) {
+    pills.push(`<span class="ind-pill" style="color:#26a69a">Vol <span class="mono">${formatCompact(candle.volume)}</span></span>`);
+  }
+  if (state.indicators.ema20 && ema20Series) {
+    const val = seriesDataMap?.get(ema20Series)?.value ?? calculateEMA(state.candles, 20).at(-1)?.value;
+    if (val != null) pills.push(`<span class="ind-pill" style="color:#f59e0b">EMA20 <span class="mono">${formatPrice(val)}</span></span>`);
+  }
+  if (state.indicators.ema50 && ema50Series) {
+    const val = seriesDataMap?.get(ema50Series)?.value ?? calculateEMA(state.candles, 50).at(-1)?.value;
+    if (val != null) pills.push(`<span class="ind-pill" style="color:#3b82f6">EMA50 <span class="mono">${formatPrice(val)}</span></span>`);
+  }
+  if (state.indicators.sma200 && sma200Series) {
+    const val = seriesDataMap?.get(sma200Series)?.value ?? calculateSMA(state.candles, 200).at(-1)?.value;
+    if (val != null) pills.push(`<span class="ind-pill" style="color:#a855f7">SMA200 <span class="mono">${formatPrice(val)}</span></span>`);
+  }
+  els.legendIndicators.innerHTML = pills.join('');
+}
+
+function updateLegendWithLatest() {
+  const last = state.candles[state.candles.length - 1];
+  if (last) renderLegend(last);
+}
+
+function setLiveStatus(mode) {
+  els.liveStatus.className = `tv-live-pill ${mode}`;
+  if (mode === 'live') {
+    els.liveStatusText.textContent = 'LIVE · Binance';
+  } else if (mode === 'simulated') {
+    els.liveStatusText.textContent = 'MÔ PHỎNG';
+  } else {
+    els.liveStatusText.textContent = 'Đang kết nối...';
+  }
+}
+
+async function loadSymbolData(symbol, interval) {
+  state.symbol = symbol;
+  state.interval = interval;
+  els.activeSymbolName.textContent = symbol;
+
+  if (unsubscribeKline) {
+    unsubscribeKline();
+    unsubscribeKline = null;
+  }
+
+  setLiveStatus('connecting');
+  const { candles, isLive } = await fetchHistoricalCandles(symbol, interval, 350);
+  state.candles = candles;
+  lastCandleRef.current = candles[candles.length - 1] || null;
+
+  setupMainSeries();
+  renderAllData();
+  mainChart.timeScale().fitContent();
+  if (state.indicators.rsi) {
+    const range = mainChart.timeScale().getVisibleLogicalRange();
+    if (range) rsiChart.timeScale().setVisibleLogicalRange(range);
+  }
+
+  renderWatchlist();
+  updateDetailsPanel();
+
+  if (!isLive) {
+    setLiveStatus('simulated');
+  }
+
+  unsubscribeKline = subscribeKline(
+    symbol,
+    interval,
+    lastCandleRef,
+    (updatedCandle) => {
+      if (!state.candles.length) return;
+      const lastIdx = state.candles.length - 1;
+      if (state.candles[lastIdx].time === updatedCandle.time) {
+        state.candles[lastIdx] = updatedCandle;
+      } else if (updatedCandle.time > state.candles[lastIdx].time) {
+        state.candles.push(updatedCandle);
+        if (state.candles.length > 500) state.candles.shift();
+      }
+
+      mainSeries?.update(formatSeriesPoint(updatedCandle));
+      if (volumeSeries) {
+        volumeSeries.update({
+          time: updatedCandle.time,
+          value: updatedCandle.volume,
+          color:
+            updatedCandle.close >= updatedCandle.open
+              ? 'rgba(38, 166, 154, 0.42)'
+              : 'rgba(239, 83, 80, 0.42)',
+        });
+      }
+
+      // Live update active overlays
+      if (ema20Series) {
+        const pt = calculateEMA(state.candles, 20).at(-1);
+        if (pt) ema20Series.update(pt);
+      }
+      if (ema50Series) {
+        const pt = calculateEMA(state.candles, 50).at(-1);
+        if (pt) ema50Series.update(pt);
+      }
+      if (sma200Series) {
+        const pt = calculateSMA(state.candles, 200).at(-1);
+        if (pt) sma200Series.update(pt);
+      }
+      if (state.indicators.rsi && rsiSeries) {
+        const pt = calculateRSI(state.candles, 14).at(-1);
+        if (pt) {
+          rsiSeries.update(pt);
+          els.legendRsiVal.textContent = pt.value.toFixed(2);
+        }
+      }
+
+      updateLegendWithLatest();
+    },
+    (status) => setLiveStatus(status)
+  );
+}
+
+function setActiveTool(tool) {
+  state.tool = tool;
+  document.querySelectorAll('.tv-tool-btn[data-tool]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tool === tool);
+  });
+
+  if (tool === 'hline') {
+    els.toolHint.textContent = 'Đường ngang: Click vào biểu đồ để đặt mức giá (Esc để hủy)';
+    els.toolHint.classList.remove('hidden');
+  } else if (tool === 'marker') {
+    els.toolHint.textContent = 'Ghi chú: Click vào cây nến để gắn điểm đánh dấu (Esc để hủy)';
+    els.toolHint.classList.remove('hidden');
+  } else {
+    els.toolHint.classList.add('hidden');
+  }
+}
+
+function renderWatchlist() {
+  const filter = els.watchlistFilter.value.trim().toUpperCase();
+  const rows = SYMBOLS.filter(
+    (s) => s.symbol.includes(filter) || s.name.toUpperCase().includes(filter)
+  );
+
+  els.watchlistBody.innerHTML = rows
+    .map((s) => {
+      const t = state.tickers.get(s.symbol);
+      const priceStr = t ? formatPrice(t.lastPrice, s.symbol) : '--';
+      const pct = t ? t.priceChangePercent : 0;
+      const pctStr = t ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '--';
+      const cls = pct >= 0 ? 'up' : 'down';
+      const activeCls = s.symbol === state.symbol ? 'active' : '';
+      return `
+        <div class="tv-watchlist-row ${activeCls}" data-symbol="${s.symbol}">
+          <div>
+            <span class="wl-sym">${s.symbol}</span>
+            <span class="wl-cat">${s.category}</span>
+          </div>
+          <span class="mono wl-price">${priceStr}</span>
+          <span class="mono wl-pct ${cls}">${pctStr}</span>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function updateDetailsPanel() {
+  const meta = getSymbolMeta(state.symbol);
+  const t = state.tickers.get(state.symbol);
+  els.detailSymbol.textContent = meta.symbol;
+  els.detailDesc.textContent = meta.name;
+
+  if (!t) {
+    els.detailPrice.textContent = '--';
+    els.detailPct.textContent = '--';
+    return;
+  }
+  els.detailPrice.textContent = formatPrice(t.lastPrice, meta.symbol);
+  const sign = t.priceChangePercent >= 0 ? '+' : '';
+  els.detailPct.textContent = `${sign}${t.priceChangePercent.toFixed(2)}%`;
+  els.detailPct.className = `mono tv-details-pct ${t.priceChangePercent >= 0 ? 'up' : 'down'}`;
+  els.detailHigh.textContent = formatPrice(t.highPrice, meta.symbol);
+  els.detailLow.textContent = formatPrice(t.lowPrice, meta.symbol);
+  els.detailVol.textContent = formatCompact(t.volume);
+  els.detailQuoteVol.textContent = `$${formatCompact(t.quoteVolume)}`;
+}
+
+function renderSymbolModalList(query = '') {
+  const q = query.trim().toUpperCase();
+  const filtered = SYMBOLS.filter(
+    (s) => s.symbol.includes(q) || s.name.toUpperCase().includes(q) || s.category.toUpperCase().includes(q)
+  );
+  els.modalSymbolList.innerHTML = filtered
+    .map(
+      (s) => `
+      <div class="tv-modal-item" data-symbol="${s.symbol}">
+        <div class="tv-modal-item-left">
+          <span class="tv-modal-item-sym">${s.symbol}</span>
+          <span class="tv-modal-item-name">${s.name}</span>
+        </div>
+        <span class="tv-modal-item-cat">${s.category}</span>
+      </div>
+    `
+    )
+    .join('');
+}
+
+function openSymbolModal() {
+  els.symbolModal.classList.remove('hidden');
+  els.modalSearchInput.value = '';
+  renderSymbolModalList('');
+  setTimeout(() => els.modalSearchInput.focus(), 30);
+}
+
+function closeSymbolModal() {
+  els.symbolModal.classList.add('hidden');
+}
+
+function bindEvents() {
+  // Timeframe buttons
+  els.timeframeGroup.addEventListener('click', (e) => {
+    const btn = e.target.closest('.tv-tf-btn');
+    if (!btn) return;
+    const tf = btn.dataset.tf;
+    if (tf === state.interval) return;
+    document.querySelectorAll('.tv-tf-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    loadSymbolData(state.symbol, tf);
+  });
+
+  // Dropdown toggles
+  const closeAllDropdowns = () => {
+    els.chartTypeDropdown.classList.remove('open');
+    els.indicatorsDropdown.classList.remove('open');
+  };
+
+  els.chartTypeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const wasOpen = els.chartTypeDropdown.classList.contains('open');
+    closeAllDropdowns();
+    if (!wasOpen) els.chartTypeDropdown.classList.add('open');
+  });
+
+  els.indicatorsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const wasOpen = els.indicatorsDropdown.classList.contains('open');
+    closeAllDropdowns();
+    if (!wasOpen) els.indicatorsDropdown.classList.add('open');
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.tv-dropdown')) closeAllDropdowns();
+  });
+
+  // Chart Type selection
+  const chartTypeLabels = {
+    candlestick: 'Nến',
+    hollow: 'Nến rỗng',
+    bar: 'OHLC',
+    line: 'Đường',
+    area: 'Vùng',
+  };
+
+  els.chartTypeMenu.addEventListener('click', (e) => {
+    const item = e.target.closest('.tv-menu-item');
+    if (!item) return;
+    const type = item.dataset.type;
+    state.chartType = type;
+    els.chartTypeLabel.textContent = chartTypeLabels[type] || 'Nến';
+    els.chartTypeMenu.querySelectorAll('.tv-menu-item').forEach((i) => i.classList.remove('active'));
+    item.classList.add('active');
+    closeAllDropdowns();
+    setupMainSeries();
+    renderAllData();
+  });
+
+  // Indicator checkboxes
+  els.indicatorsMenu.addEventListener('change', (e) => {
+    const input = e.target.closest('input[data-indicator]');
+    if (!input) return;
+    state.indicators[input.dataset.indicator] = input.checked;
+    renderAllData();
+  });
+
+  // Left toolbar drawing tools
+  document.querySelectorAll('.tv-tool-btn[data-tool]').forEach((btn) => {
+    btn.addEventListener('click', () => setActiveTool(btn.dataset.tool));
+  });
+
+  els.fitContentBtn.addEventListener('click', () => {
+    mainChart?.timeScale().fitContent();
+  });
+
+  els.clearDrawingsBtn.addEventListener('click', () => {
+    if (mainSeries) {
+      for (const line of state.priceLines) {
+        try {
+          mainSeries.removePriceLine(line);
+        } catch {
+          // ignore
+        }
+      }
+      state.priceLines = [];
+      state.markers = [];
+      mainSeries.setMarkers([]);
+    }
+  });
+
+  // Theme Toggle
+  els.themeToggleBtn.addEventListener('click', () => {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', state.theme);
+    els.themeToggleBtn.innerHTML = state.theme === 'dark' ? ICONS.sun : ICONS.moon;
+    const opts = getThemeOptions(state.theme);
+    mainChart?.applyOptions(opts);
+    rsiChart?.applyOptions({
+      ...opts,
+      rightPriceScale: {
+        borderColor: opts.rightPriceScale.borderColor,
+        scaleMargins: { top: 0.12, bottom: 0.12 },
+      },
+    });
+  });
+
+  // Sidebar Toggle
+  els.sidebarToggleBtn.addEventListener('click', () => {
+    const hidden = els.rightSidebar.classList.toggle('hidden');
+    els.sidebarToggleBtn.classList.toggle('active', !hidden);
+  });
+
+  // Screenshot Export
+  els.screenshotBtn.addEventListener('click', () => {
+    if (!mainChart) return;
+    const canvas = mainChart.takeScreenshot();
+    const link = document.createElement('a');
+    link.download = `${state.symbol}_${state.interval}_chart.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  });
+
+  // Bottom quick range buttons
+  document.querySelectorAll('.tv-range-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!mainChart || !state.candles.length) return;
+      const bars = btn.dataset.bars;
+      if (bars === 'all') {
+        mainChart.timeScale().fitContent();
+      } else {
+        const count = Number(bars);
+        const total = state.candles.length;
+        mainChart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, total - count),
+          to: total + 5,
+        });
+      }
+    });
+  });
+
+  // Log & Auto Scale
+  els.logScaleBtn.addEventListener('click', () => {
+    state.logScale = !state.logScale;
+    els.logScaleBtn.classList.toggle('active', state.logScale);
+    mainChart?.priceScale('right').applyOptions({
+      mode: state.logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+    });
+  });
+
+  els.autoScaleBtn.addEventListener('click', () => {
+    state.autoScale = !state.autoScale;
+    els.autoScaleBtn.classList.toggle('active', state.autoScale);
+    mainChart?.priceScale('right').applyOptions({
+      autoScale: state.autoScale,
+    });
+  });
+
+  // Watchlist click & filter
+  els.watchlistFilter.addEventListener('input', renderWatchlist);
+  els.watchlistBody.addEventListener('click', (e) => {
+    const row = e.target.closest('.tv-watchlist-row');
+    if (!row) return;
+    const sym = row.dataset.symbol;
+    if (sym && sym !== state.symbol) {
+      loadSymbolData(sym, state.interval);
+    }
+  });
+
+  // Symbol Search Modal
+  els.symbolBtn.addEventListener('click', openSymbolModal);
+  els.closeSymbolModal.addEventListener('click', closeSymbolModal);
+  els.symbolModalBackdrop.addEventListener('click', closeSymbolModal);
+  els.modalSearchInput.addEventListener('input', (e) => renderSymbolModalList(e.target.value));
+  els.modalSymbolList.addEventListener('click', (e) => {
+    const item = e.target.closest('.tv-modal-item');
+    if (!item) return;
+    const sym = item.dataset.symbol;
+    closeSymbolModal();
+    if (sym && sym !== state.symbol) {
+      loadSymbolData(sym, state.interval);
+    }
+  });
+
+  // Global keyboard shortcuts
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openSymbolModal();
+    } else if (e.key === 'Escape') {
+      closeSymbolModal();
+      closeAllDropdowns();
+      setActiveTool('crosshair');
+    }
+  });
+}
+
+function startClock() {
+  const tick = () => {
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString('vi-VN', {
+      hour12: false,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    els.clockDisplay.textContent = `${timeStr} (UTC+7)`;
+  };
+  tick();
+  setInterval(tick, 1000);
+}
+
+async function bootstrap() {
+  initIcons();
+  initCharts();
+  bindEvents();
+  startClock();
+
+  // Load watchlist tickers & subscribe to live updates
+  const { tickerMap } = await fetchWatchlistTickers();
+  state.tickers = tickerMap;
+  renderWatchlist();
+  updateDetailsPanel();
+
+  unsubscribeWatchlist = subscribeWatchlistStream((ticker) => {
+    state.tickers.set(ticker.symbol, ticker);
+    renderWatchlist();
+    if (ticker.symbol === state.symbol) {
+      updateDetailsPanel();
+    }
+  });
+
+  // Load default symbol chart
+  await loadSymbolData(state.symbol, state.interval);
+}
+
+bootstrap();
+
+window.addEventListener('beforeunload', () => {
+  unsubscribeKline?.();
+  unsubscribeWatchlist?.();
+});

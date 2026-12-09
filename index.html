@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradeView Chart Pro — Interactive Financial Charts</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <div id="app" class="tv-app">
+    <!-- Top Header Toolbar -->
+    <header class="tv-header">
+      <div class="tv-header-left">
+        <div class="tv-brand" title="TradeView Chart Pro">
+          <span class="tv-logo-badge">TV</span>
+        </div>
+
+        <button id="symbolBtn" class="tv-btn tv-symbol-btn" title="Chọn mã tài sản (Ctrl+K)">
+          <span id="activeSymbolName" class="symbol-name">BTCUSDT</span>
+          <span class="symbol-exchange">BINANCE</span>
+        </button>
+
+        <div class="tv-divider"></div>
+
+        <!-- Timeframe Selector -->
+        <div id="timeframeGroup" class="tv-btn-group" role="group" aria-label="Khung thời gian">
+          <button class="tv-tf-btn" data-tf="1m">1m</button>
+          <button class="tv-tf-btn" data-tf="5m">5m</button>
+          <button class="tv-tf-btn active" data-tf="15m">15m</button>
+          <button class="tv-tf-btn" data-tf="1h">1h</button>
+          <button class="tv-tf-btn" data-tf="4h">4h</button>
+          <button class="tv-tf-btn" data-tf="1d">1D</button>
+          <button class="tv-tf-btn" data-tf="1w">1W</button>
+        </div>
+
+        <div class="tv-divider"></div>
+
+        <!-- Chart Type Selector -->
+        <div class="tv-dropdown" id="chartTypeDropdown">
+          <button id="chartTypeBtn" class="tv-btn" title="Kiểu biểu đồ">
+            <span id="chartTypeIcon"></span>
+            <span id="chartTypeLabel">Nến</span>
+          </button>
+          <div class="tv-dropdown-menu" id="chartTypeMenu">
+            <button class="tv-menu-item active" data-type="candlestick">Biểu đồ nến (Candles)</button>
+            <button class="tv-menu-item" data-type="hollow">Nến rỗng (Hollow Candles)</button>
+            <button class="tv-menu-item" data-type="bar">Thanh OHLC (Bars)</button>
+            <button class="tv-menu-item" data-type="line">Đường (Line)</button>
+            <button class="tv-menu-item" data-type="area">Vùng (Area)</button>
+          </div>
+        </div>
+
+        <div class="tv-divider"></div>
+
+        <!-- Indicators Dropdown -->
+        <div class="tv-dropdown" id="indicatorsDropdown">
+          <button id="indicatorsBtn" class="tv-btn" title="Chỉ báo kỹ thuật">
+            <span id="indicatorsIcon"></span>
+            <span>Chỉ báo</span>
+            <span id="indicatorCountBadge" class="tv-badge">2</span>
+          </button>
+          <div class="tv-dropdown-menu tv-indicators-menu" id="indicatorsMenu">
+            <div class="tv-menu-header">Chỉ báo kỹ thuật</div>
+            <label class="tv-check-item">
+              <input type="checkbox" data-indicator="volume" checked />
+              <span class="ind-dot" style="background:#26a69a"></span>
+              <span>Volume (Khối lượng)</span>
+            </label>
+            <label class="tv-check-item">
+              <input type="checkbox" data-indicator="ema20" checked />
+              <span class="ind-dot" style="background:#f59e0b"></span>
+              <span>EMA 20</span>
+            </label>
+            <label class="tv-check-item">
+              <input type="checkbox" data-indicator="ema50" />
+              <span class="ind-dot" style="background:#3b82f6"></span>
+              <span>EMA 50</span>
+            </label>
+            <label class="tv-check-item">
+              <input type="checkbox" data-indicator="sma200" />
+              <span class="ind-dot" style="background:#a855f7"></span>
+              <span>SMA 200</span>
+            </label>
+            <label class="tv-check-item">
+              <input type="checkbox" data-indicator="bb" />
+              <span class="ind-dot" style="background:#06b6d4"></span>
+              <span>Bollinger Bands (20, 2)</span>
+            </label>
+            <label class="tv-check-item">
+              <input type="checkbox" data-indicator="rsi" checked />
+              <span class="ind-dot" style="background:#ec4899"></span>
+              <span>RSI (14) — Khung phụ</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="tv-header-right">
+        <div id="liveStatus" class="tv-live-pill connecting" title="Trạng thái dữ liệu thời gian thực">
+          <span class="live-dot"></span>
+          <span id="liveStatusText">Đang kết nối...</span>
+        </div>
+
+        <button id="screenshotBtn" class="tv-icon-btn" title="Chụp ảnh biểu đồ"></button>
+        <button id="themeToggleBtn" class="tv-icon-btn" title="Chuyển giao diện Sáng / Tối"></button>
+        <button id="sidebarToggleBtn" class="tv-icon-btn active" title="Ẩn / Hiện Danh sách theo dõi"></button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="tv-workspace">
+      <!-- Left Drawing Toolbar -->
+      <aside class="tv-left-toolbar" aria-label="Công cụ vẽ">
+        <button class="tv-tool-btn active" data-tool="crosshair" title="Con trỏ Crosshair (Esc)"></button>
+        <button class="tv-tool-btn" data-tool="hline" title="Đường ngang hỗ trợ/kháng cự (Click lên chart)"></button>
+        <button class="tv-tool-btn" data-tool="marker" title="Đánh dấu điểm vào lệnh / Ghi chú (Click lên chart)"></button>
+        <div class="tv-tool-sep"></div>
+        <button class="tv-tool-btn" id="fitContentBtn" title="Căn chỉnh toàn bộ biểu đồ"></button>
+        <button class="tv-tool-btn" id="clearDrawingsBtn" title="Xóa toàn bộ đường vẽ & đánh dấu"></button>
+      </aside>
+
+      <!-- Center Chart Column -->
+      <main class="tv-chart-column">
+        <!-- Main Price Chart Wrapper -->
+        <div id="mainChartWrap" class="tv-chart-pane tv-main-pane">
+          <!-- Floating OHLCV Legend -->
+          <div id="chartLegend" class="tv-legend">
+            <div class="tv-legend-row tv-legend-primary">
+              <span id="legendSymbol" class="legend-symbol">BTCUSDT</span>
+              <span id="legendTf" class="legend-tf">15m</span>
+              <span class="legend-sep">·</span>
+              <span class="legend-ohlc">
+                O<span id="legendO" class="mono">--</span>
+                H<span id="legendH" class="mono">--</span>
+                L<span id="legendL" class="mono">--</span>
+                C<span id="legendC" class="mono">--</span>
+                <span id="legendChg" class="mono legend-chg">--</span>
+              </span>
+            </div>
+            <div id="legendIndicators" class="tv-legend-row tv-legend-indicators"></div>
+          </div>
+
+          <!-- Active Tool Banner -->
+          <div id="toolHint" class="tv-tool-hint hidden"></div>
+
+          <!-- Chart Mount Container -->
+          <div id="mainChartContainer" class="tv-chart-canvas"></div>
+        </div>
+
+        <!-- Secondary RSI Pane -->
+        <div id="rsiPaneWrap" class="tv-chart-pane tv-rsi-pane">
+          <div class="tv-rsi-legend">
+            <span class="rsi-title">RSI (14)</span>
+            <span id="legendRsiVal" class="mono rsi-val">--</span>
+          </div>
+          <div id="rsiChartContainer" class="tv-chart-canvas"></div>
+        </div>
+
+        <!-- Bottom Status Bar -->
+        <footer class="tv-bottom-bar">
+          <div class="tv-range-group">
+            <button class="tv-range-btn" data-bars="40">Ngắn</button>
+            <button class="tv-range-btn" data-bars="100">Vừa</button>
+            <button class="tv-range-btn" data-bars="220">Rộng</button>
+            <button class="tv-range-btn" data-bars="all">Tất cả</button>
+          </div>
+          <div class="tv-bottom-right">
+            <span id="clockDisplay" class="mono tv-clock">--:--:-- (UTC+7)</span>
+            <div class="tv-divider"></div>
+            <button id="logScaleBtn" class="tv-scale-btn" title="Thang đo Logarit">log</button>
+            <button id="autoScaleBtn" class="tv-scale-btn active" title="Tự động căn tỉ lệ">auto</button>
+          </div>
+        </footer>
+      </main>
+
+      <!-- Right Watchlist Sidebar -->
+      <aside id="rightSidebar" class="tv-right-sidebar">
+        <div class="tv-sidebar-header">
+          <span>Danh sách theo dõi</span>
+          <input id="watchlistFilter" type="text" class="tv-search-input" placeholder="Lọc mã..." autocomplete="off" />
+        </div>
+
+        <div class="tv-watchlist-head">
+          <span>Mã</span>
+          <span class="align-right">Giá gần nhất</span>
+          <span class="align-right">Thay đổi %</span>
+        </div>
+
+        <div id="watchlistBody" class="tv-watchlist-body"></div>
+
+        <div class="tv-symbol-details">
+          <div class="tv-details-title">
+            <span id="detailSymbol">BTCUSDT</span>
+            <span id="detailDesc" class="tv-details-sub">Bitcoin / TetherUS</span>
+          </div>
+          <div class="tv-details-price-row">
+            <span id="detailPrice" class="mono tv-details-price">--</span>
+            <span id="detailPct" class="mono tv-details-pct">--</span>
+          </div>
+          <div class="tv-details-grid">
+            <div class="tv-stat">
+              <span class="stat-label">Cao 24h</span>
+              <span id="detailHigh" class="mono stat-val">--</span>
+            </div>
+            <div class="tv-stat">
+              <span class="stat-label">Thấp 24h</span>
+              <span id="detailLow" class="mono stat-val">--</span>
+            </div>
+            <div class="tv-stat">
+              <span class="stat-label">KL 24h</span>
+              <span id="detailVol" class="mono stat-val">--</span>
+            </div>
+            <div class="tv-stat">
+              <span class="stat-label">Giá trị 24h</span>
+              <span id="detailQuoteVol" class="mono stat-val">--</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Symbol Search Modal -->
+  <div id="symbolModal" class="tv-modal hidden" role="dialog" aria-modal="true" aria-labelledby="symbolModalTitle">
+    <div class="tv-modal-backdrop" id="symbolModalBackdrop"></div>
+    <div class="tv-modal-card">
+      <div class="tv-modal-header">
+        <h2 id="symbolModalTitle">Tìm kiếm mã giao dịch</h2>
+        <button id="closeSymbolModal" class="tv-icon-btn" aria-label="Đóng">✕</button>
+      </div>
+      <div class="tv-modal-search">
+        <input id="modalSearchInput" type="text" placeholder="Nhập mã (VD: BTCUSDT, ETH, SOL, PAXG...)" autocomplete="off" />
+      </div>
+      <div id="modalSymbolList" class="tv-modal-list"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
