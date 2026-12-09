@@ -179,6 +179,8 @@ export function detectMHModels(candles, options = {}) {
       startTime: timeline[startIdx].time,
       endTime: timeline[endIdx].time,
       completedTime: timeline[phaseCIndex].time,
+      completedRsi: timeline[phaseCIndex].rsi,
+      completedEma9: timeline[phaseCIndex].ema9,
       phaseAIndex,
       phaseBIndex,
       phaseCIndex,
@@ -191,6 +193,7 @@ export function detectMHModels(candles, options = {}) {
       maxSpread,
       outside40,
       outside60,
+      progressPct: 100,
     });
   };
 

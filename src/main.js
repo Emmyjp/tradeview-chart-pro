@@ -80,6 +80,7 @@ let latestRsiEma9Points = [];
 let latestRsiWma45Points = [];
 let strategyLineSeries = [];
 let pendingPriceLine = null;
+let rsiPhaseRafId = null;
 
 let unsubscribeKline = null;
 let unsubscribeWatchlist = null;
@@ -118,6 +119,7 @@ const els = {
   mainChartContainer: document.getElementById('mainChartContainer'),
   rsiPaneWrap: document.getElementById('rsiPaneWrap'),
   rsiChartContainer: document.getElementById('rsiChartContainer'),
+  rsiPhaseCanvas: document.getElementById('rsiPhaseCanvas'),
   legendSymbol: document.getElementById('legendSymbol'),
   legendTf: document.getElementById('legendTf'),
   legendO: document.getElementById('legendO'),
@@ -255,6 +257,7 @@ function initCharts() {
     isSyncingRange = true;
     rsiChart.timeScale().setVisibleLogicalRange(range);
     isSyncingRange = false;
+    scheduleDrawRsiPhaseBands();
   });
 
   rsiChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
@@ -262,6 +265,7 @@ function initCharts() {
     isSyncingRange = true;
     mainChart.timeScale().setVisibleLogicalRange(range);
     isSyncingRange = false;
+    scheduleDrawRsiPhaseBands();
   });
 
   // Crosshair legend updates
@@ -333,6 +337,7 @@ function initCharts() {
         width: els.rsiChartContainer.clientWidth,
         height: els.rsiChartContainer.clientHeight,
       });
+      scheduleDrawRsiPhaseBands();
     }
   });
   resizeObserver.observe(els.mainChartContainer);
@@ -564,6 +569,194 @@ function formatDateTimeVN(unixSec) {
   });
 }
 
+function findNearestCandleIndex(candles, targetTime) {
+  if (!candles || candles.length === 0) return -1;
+  if (targetTime <= candles[0].time) return 0;
+  if (targetTime >= candles[candles.length - 1].time) return candles.length - 1;
+  let lo = 0;
+  let hi = candles.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time < targetTime) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function scheduleDrawRsiPhaseBands() {
+  if (rsiPhaseRafId !== null) return;
+  rsiPhaseRafId = requestAnimationFrame(() => {
+    rsiPhaseRafId = null;
+    drawRsiPhaseBands();
+  });
+}
+
+function drawRsiPhaseBands() {
+  const canvas = els.rsiPhaseCanvas;
+  if (!canvas || !rsiChart || !rsiSeries) return;
+
+  const width = els.rsiChartContainer.clientWidth;
+  const height = els.rsiChartContainer.clientHeight;
+  if (width <= 0 || height <= 0) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const targetW = Math.round(width * dpr);
+  const targetH = Math.round(height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  if (
+    !state.mhEnabled ||
+    !state.indicators.rsi ||
+    !state.mtfResult ||
+    !state.candles.length ||
+    (state.interval !== '5m' && state.interval !== '45m')
+  ) {
+    return;
+  }
+
+  const { mh45List } = state.mtfResult;
+  if (!mh45List || mh45List.length === 0) return;
+
+  const rightAxisW = rsiChart.priceScale('right').width() || 58;
+  const bottomAxisH = rsiChart.timeScale().height() || 26;
+  const plotW = Math.max(0, width - rightAxisW);
+  const plotH = Math.max(0, height - bottomAxisH);
+  if (plotW <= 0 || plotH <= 0) return;
+
+  const timeScale = rsiChart.timeScale();
+  const isDark = state.theme === 'dark';
+  const candles = state.candles;
+  const firstCandleTime = candles[0].time;
+  const lastCandleTime = candles[candles.length - 1].time;
+
+  // Build quick lookup map for local RSI values to place diamond accurately on the curve
+  const rsiValMap = new Map(latestRsiPoints.map((p) => [p.time, p.value]));
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, plotW, plotH);
+  ctx.clip();
+
+  for (const m45 of mh45List) {
+    // End of a 45m candle block extends +2700s when viewed on 5m
+    const bandStartTime = m45.startTime;
+    const bandEndTime = state.interval === '5m' ? m45.endTime + 2700 : m45.endTime;
+    const confirmTime = state.interval === '5m' ? m45.completedTime + 2700 : m45.completedTime;
+
+    if (bandEndTime < firstCandleTime || bandStartTime > lastCandleTime) continue;
+
+    const idxStart = findNearestCandleIndex(candles, bandStartTime);
+    const idxEnd = findNearestCandleIndex(candles, bandEndTime);
+    const idxConfirm = findNearestCandleIndex(candles, confirmTime);
+
+    const x1Raw = timeScale.logicalToCoordinate(idxStart);
+    const x2Raw = timeScale.logicalToCoordinate(idxEnd);
+    const xConfirm = timeScale.logicalToCoordinate(idxConfirm);
+
+    if (x1Raw === null || x2Raw === null) continue;
+
+    // Slight half-bar padding so adjacent bands meet cleanly
+    const x1 = Math.min(x1Raw, x2Raw);
+    const x2 = Math.max(x1Raw, x2Raw);
+    if (x2 < 0 || x1 > plotW) continue;
+
+    const drawX1 = Math.max(0, x1);
+    const drawX2 = Math.min(plotW, x2);
+    const drawW = drawX2 - drawX1;
+    if (drawW < 1) continue;
+
+    const isBuy = m45.type === 'BUY';
+    const fillColor = isBuy
+      ? isDark
+        ? 'rgba(38, 166, 154, 0.13)'
+        : 'rgba(8, 153, 129, 0.10)'
+      : isDark
+      ? 'rgba(239, 83, 80, 0.13)'
+      : 'rgba(242, 54, 69, 0.10)';
+    const accentColor = isBuy ? '#26a69a' : '#ef5350';
+    const borderSideColor = isBuy
+      ? 'rgba(38, 166, 154, 0.25)'
+      : 'rgba(239, 83, 80, 0.25)';
+
+    // 1. Shaded background rectangle
+    ctx.fillStyle = fillColor;
+    ctx.fillRect(drawX1, 0, drawW, plotH);
+
+    // 2. Crisp 2px top border bar
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(drawX1, 0, drawW, 2);
+
+    // 3. Subtle vertical boundary edge on start/end
+    ctx.strokeStyle = borderSideColor;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    if (x1 >= 0 && x1 <= plotW) {
+      ctx.beginPath();
+      ctx.moveTo(x1 + 0.5, 0);
+      ctx.lineTo(x1 + 0.5, plotH);
+      ctx.stroke();
+    }
+
+    // 4. Vertical dashed confirmation line + Diamond marker (◆)
+    if (xConfirm !== null && xConfirm >= 0 && xConfirm <= plotW) {
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xConfirm + 0.5, 18);
+      ctx.lineTo(xConfirm + 0.5, plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const matchedTime = candles[idxConfirm]?.time;
+      const rsiAtConfirm =
+        (matchedTime != null ? rsiValMap.get(matchedTime) : null) ??
+        m45.completedRsi ??
+        50;
+      const yDiamond = rsiSeries.priceToCoordinate(rsiAtConfirm);
+      if (yDiamond !== null && yDiamond >= 4 && yDiamond <= plotH - 4) {
+        const r = 4.5;
+        ctx.fillStyle = accentColor;
+        ctx.beginPath();
+        ctx.moveTo(xConfirm, yDiamond - r);
+        ctx.lineTo(xConfirm + r, yDiamond);
+        ctx.lineTo(xConfirm, yDiamond + r);
+        ctx.lineTo(xConfirm - r, yDiamond);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // 5. Centered top phase header label: "FB 100%★" / "FS 100%★"
+    const star = m45.outside40 || m45.outside60 ? '★' : '';
+    const pct = m45.progressPct ?? 100;
+    const label = `${isBuy ? 'FB' : 'FS'} ${pct}%${star}`;
+    const shortLabel = isBuy ? 'FB' : 'FS';
+
+    ctx.font = "700 11px 'Inter', -apple-system, sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = accentColor;
+
+    const textW = ctx.measureText(label).width;
+    const centerX = drawX1 + drawW / 2;
+    if (drawW >= textW + 8) {
+      ctx.fillText(label, centerX, 5);
+    } else if (drawW >= 22) {
+      ctx.fillText(shortLabel, centerX, 5);
+    }
+  }
+
+  ctx.restore();
+}
+
 function renderStrategyOverlays() {
   clearStrategyOverlays();
   if (!mainSeries) return;
@@ -571,34 +764,15 @@ function renderStrategyOverlays() {
   if (!state.mhEnabled || !state.mtfResult) {
     mainSeries.setMarkers([...state.markers]);
     rsiSeries?.setMarkers([]);
+    scheduleDrawRsiPhaseBands();
     return;
   }
 
-  const { mh45List, signals, pendingSetup } = state.mtfResult;
+  const { signals, pendingSetup } = state.mtfResult;
   const priceMarkers = [...state.markers];
-  const rsiMarkers = [];
 
   if (state.interval === '5m') {
-    const first5mTime = state.candles[0]?.time ?? 0;
-    const last5mTime = state.candles[state.candles.length - 1]?.time ?? Infinity;
-
-    // 1. RSI pane ONLY: mark valid 3-phase 45m MH BUY / MH SELL under RSI (14, EMA 9, WMA 45)
-    for (const m45 of mh45List) {
-      const confirmTime = m45.completedTime + 2700;
-      if (confirmTime < first5mTime || confirmTime > last5mTime) continue;
-      const matched5m = state.candles.find((c) => c.time >= confirmTime);
-      if (!matched5m) continue;
-      const isBuy = m45.type === 'BUY';
-      rsiMarkers.push({
-        time: matched5m.time,
-        position: isBuy ? 'belowBar' : 'aboveBar',
-        color: isBuy ? '#26a69a' : '#ef5350',
-        shape: 'circle',
-        text: isBuy ? 'MH-B 45m' : 'MH-S 45m',
-      });
-    }
-
-    // 2. Price pane ONLY: Entry, SL, and Exit (TP / SL hit) — NO MH markers on price
+    // Price pane ONLY: Entry, SL, and Exit (TP / SL hit) — NO MH markers on price
     const recentSignalsForLines = signals.slice(-25);
     const lineSet = new Set(recentSignalsForLines.map((s) => s.id));
 
@@ -673,26 +847,13 @@ function renderStrategyOverlays() {
         title: isBuy ? 'CHỜ ENTRY BUY (> RÂU)' : 'CHỜ ENTRY SELL (< RÂU)',
       });
     }
-  } else if (state.interval === '45m') {
-    // On 45m: ONLY mark valid 3-phase 45m MH on the RSI pane (NEVER on price chart)
-    for (const m45 of mh45List) {
-      const isBuy = m45.type === 'BUY';
-      rsiMarkers.push({
-        time: m45.completedTime,
-        position: isBuy ? 'belowBar' : 'aboveBar',
-        color: isBuy ? '#26a69a' : '#ef5350',
-        shape: 'circle',
-        text: isBuy ? 'MH-B' : 'MH-S',
-      });
-    }
   }
 
   priceMarkers.sort((a, b) => a.time - b.time);
-  rsiMarkers.sort((a, b) => a.time - b.time);
   mainSeries.setMarkers(priceMarkers);
-  if (state.indicators.rsi && rsiSeries) {
-    rsiSeries.setMarkers(rsiMarkers);
-  }
+  // Clear old dot markers on RSI — replaced by shaded phase bands (FB / FS) on rsiPhaseCanvas
+  rsiSeries?.setMarkers([]);
+  scheduleDrawRsiPhaseBands();
 }
 
 function renderStrategyPanel() {
@@ -1275,6 +1436,7 @@ function bindEvents() {
       },
     });
     rsiSeries?.applyOptions({ color: getRsiMainColor(state.theme) });
+    scheduleDrawRsiPhaseBands();
   });
 
   // Sidebar Toggle
