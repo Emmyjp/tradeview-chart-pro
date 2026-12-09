@@ -21,6 +21,7 @@ export const TIMEFRAME_SECONDS = {
   '1m': 60,
   '5m': 300,
   '15m': 900,
+  '45m': 2700,
   '1h': 3600,
   '4h': 14400,
   '1d': 86400,
@@ -74,13 +75,45 @@ export function generateSimulatedCandles(symbol, interval, count = 300) {
 }
 
 /**
+ * Aggregate lower-timeframe candles (e.g. 15m) into a custom timeframe (e.g. 45m)
+ */
+export function aggregateCandles(candles, targetSeconds) {
+  const buckets = new Map();
+  for (const c of candles) {
+    const bucketTime = Math.floor(c.time / targetSeconds) * targetSeconds;
+    const existing = buckets.get(bucketTime);
+    if (!existing) {
+      buckets.set(bucketTime, {
+        time: bucketTime,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      });
+    } else {
+      existing.high = Math.max(existing.high, c.high);
+      existing.low = Math.min(existing.low, c.low);
+      existing.close = c.close;
+      existing.volume += c.volume;
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+}
+
+/**
  * Fetch historical klines from Binance REST API (with simulated fallback)
+ * Supports custom '45m' by fetching 15m candles and aggregating 3x15m buckets.
  */
 export async function fetchHistoricalCandles(symbol, interval = '15m', limit = 350) {
+  const is45m = interval === '45m';
+  const fetchInterval = is45m ? '15m' : interval;
+  const fetchLimit = is45m ? Math.min(1000, limit * 3) : Math.min(1000, limit);
+
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const url = `${BINANCE_REST}/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    const timeout = setTimeout(() => controller.abort(), 7000);
+    const url = `${BINANCE_REST}/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(fetchInterval)}&limit=${fetchLimit}`;
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
 
@@ -88,7 +121,7 @@ export async function fetchHistoricalCandles(symbol, interval = '15m', limit = 3
     const data = await res.json();
     if (!Array.isArray(data) || data.length === 0) throw new Error('Empty klines');
 
-    const candles = data.map((k) => ({
+    const rawCandles = data.map((k) => ({
       time: Math.floor(k[0] / 1000),
       open: parseFloat(k[1]),
       high: parseFloat(k[2]),
@@ -97,6 +130,7 @@ export async function fetchHistoricalCandles(symbol, interval = '15m', limit = 3
       volume: parseFloat(k[5]),
     }));
 
+    const candles = is45m ? aggregateCandles(rawCandles, 2700) : rawCandles;
     return { candles, isLive: true };
   } catch (err) {
     console.warn(`[MarketData] Falling back to simulated data for ${symbol} (${interval}):`, err.message);
@@ -198,7 +232,9 @@ export function subscribeKline(symbol, interval, lastCandleRef, onUpdate, onStat
 
   try {
     onStatus?.('connecting');
-    const stream = `${symbol.toLowerCase()}@kline_${interval}`;
+    const is45m = interval === '45m';
+    const wsInterval = is45m ? '15m' : interval;
+    const stream = `${symbol.toLowerCase()}@kline_${wsInterval}`;
     ws = new WebSocket(`${BINANCE_WS}/ws/${stream}`);
 
     ws.onopen = () => {
@@ -211,7 +247,7 @@ export function subscribeKline(symbol, interval, lastCandleRef, onUpdate, onStat
         const msg = JSON.parse(event.data);
         if (!msg.k) return;
         const k = msg.k;
-        const candle = {
+        const incoming = {
           time: Math.floor(k.t / 1000),
           open: parseFloat(k.o),
           high: parseFloat(k.h),
@@ -219,6 +255,25 @@ export function subscribeKline(symbol, interval, lastCandleRef, onUpdate, onStat
           close: parseFloat(k.c),
           volume: parseFloat(k.v),
         };
+
+        let candle = incoming;
+        if (is45m) {
+          const bucketTime = Math.floor(incoming.time / 2700) * 2700;
+          const prev = lastCandleRef.current;
+          if (prev && prev.time === bucketTime) {
+            candle = {
+              time: bucketTime,
+              open: prev.open,
+              high: Math.max(prev.high, incoming.high),
+              low: Math.min(prev.low, incoming.low),
+              close: incoming.close,
+              volume: prev.volume,
+            };
+          } else {
+            candle = { ...incoming, time: bucketTime };
+          }
+        }
+
         lastCandleRef.current = candle;
         onUpdate(candle);
       } catch {

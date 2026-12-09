@@ -28,8 +28,9 @@
         <!-- Timeframe Selector -->
         <div id="timeframeGroup" class="tv-btn-group" role="group" aria-label="Khung thời gian">
           <button class="tv-tf-btn" data-tf="1m">1m</button>
-          <button class="tv-tf-btn" data-tf="5m">5m</button>
-          <button class="tv-tf-btn active" data-tf="15m">15m</button>
+          <button class="tv-tf-btn active" data-tf="5m">5m</button>
+          <button class="tv-tf-btn" data-tf="15m">15m</button>
+          <button class="tv-tf-btn" data-tf="45m">45m</button>
           <button class="tv-tf-btn" data-tf="1h">1h</button>
           <button class="tv-tf-btn" data-tf="4h">4h</button>
           <button class="tv-tf-btn" data-tf="1d">1D</button>
@@ -96,6 +97,15 @@
             </label>
           </div>
         </div>
+
+        <div class="tv-divider"></div>
+
+        <!-- MH 45m -> 5m Strategy Toggle -->
+        <button id="mhStrategyBtn" class="tv-btn tv-strategy-btn active" title="Bật/Tắt chiến lược Mô Hình RSI 3 pha (45m → 5m đóng nến phá râu)">
+          <span class="strategy-dot"></span>
+          <span>MH 45m→5m</span>
+          <span id="mhSignalCountBadge" class="tv-badge">0</span>
+        </button>
       </div>
 
       <div class="tv-header-right">
@@ -177,48 +187,74 @@
         </footer>
       </main>
 
-      <!-- Right Watchlist Sidebar -->
+      <!-- Right Watchlist & MH Strategy Sidebar -->
       <aside id="rightSidebar" class="tv-right-sidebar">
-        <div class="tv-sidebar-header">
-          <span>Danh sách theo dõi</span>
-          <input id="watchlistFilter" type="text" class="tv-search-input" placeholder="Lọc mã..." autocomplete="off" />
+        <div class="tv-sidebar-tabs">
+          <button class="tv-stab-btn active" data-tab="watchlist">Watchlist</button>
+          <button class="tv-stab-btn" data-tab="signals">
+            Tín hiệu MH <span id="tabSignalCount" class="tv-tab-count">0</span>
+          </button>
         </div>
 
-        <div class="tv-watchlist-head">
-          <span>Mã</span>
-          <span class="align-right">Giá gần nhất</span>
-          <span class="align-right">Thay đổi %</span>
+        <!-- Watchlist Tab -->
+        <div id="tabWatchlist" class="tv-stab-panel">
+          <div class="tv-sidebar-header">
+            <input id="watchlistFilter" type="text" class="tv-search-input" placeholder="Lọc mã..." autocomplete="off" />
+          </div>
+
+          <div class="tv-watchlist-head">
+            <span>Mã</span>
+            <span class="align-right">Giá gần nhất</span>
+            <span class="align-right">Thay đổi %</span>
+          </div>
+
+          <div id="watchlistBody" class="tv-watchlist-body"></div>
+
+          <div class="tv-symbol-details">
+            <div class="tv-details-title">
+              <span id="detailSymbol">BTCUSDT</span>
+              <span id="detailDesc" class="tv-details-sub">Bitcoin / TetherUS</span>
+            </div>
+            <div class="tv-details-price-row">
+              <span id="detailPrice" class="mono tv-details-price">--</span>
+              <span id="detailPct" class="mono tv-details-pct">--</span>
+            </div>
+            <div class="tv-details-grid">
+              <div class="tv-stat">
+                <span class="stat-label">Cao 24h</span>
+                <span id="detailHigh" class="mono stat-val">--</span>
+              </div>
+              <div class="tv-stat">
+                <span class="stat-label">Thấp 24h</span>
+                <span id="detailLow" class="mono stat-val">--</span>
+              </div>
+              <div class="tv-stat">
+                <span class="stat-label">KL 24h</span>
+                <span id="detailVol" class="mono stat-val">--</span>
+              </div>
+              <div class="tv-stat">
+                <span class="stat-label">Giá trị 24h</span>
+                <span id="detailQuoteVol" class="mono stat-val">--</span>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div id="watchlistBody" class="tv-watchlist-body"></div>
+        <!-- MH Strategy Signals Tab -->
+        <div id="tabSignals" class="tv-stab-panel hidden">
+          <div id="mhStatusBox" class="tv-mh-status-box">
+            <div class="mh-status-title">Trạng thái MH 45m → 5m</div>
+            <div id="mhStatusText" class="mh-status-desc">Đang phân tích dữ liệu 45m & 5m...</div>
+            <div class="mh-quick-tf">
+              <button id="jump45mBtn" class="tv-mini-btn">Xem khung 45m</button>
+              <button id="jump5mBtn" class="tv-mini-btn">Xem khung 5m</button>
+            </div>
+          </div>
 
-        <div class="tv-symbol-details">
-          <div class="tv-details-title">
-            <span id="detailSymbol">BTCUSDT</span>
-            <span id="detailDesc" class="tv-details-sub">Bitcoin / TetherUS</span>
+          <div class="tv-mh-list-head">
+            <span>Lịch sử Entry (Đóng nến phá râu)</span>
           </div>
-          <div class="tv-details-price-row">
-            <span id="detailPrice" class="mono tv-details-price">--</span>
-            <span id="detailPct" class="mono tv-details-pct">--</span>
-          </div>
-          <div class="tv-details-grid">
-            <div class="tv-stat">
-              <span class="stat-label">Cao 24h</span>
-              <span id="detailHigh" class="mono stat-val">--</span>
-            </div>
-            <div class="tv-stat">
-              <span class="stat-label">Thấp 24h</span>
-              <span id="detailLow" class="mono stat-val">--</span>
-            </div>
-            <div class="tv-stat">
-              <span class="stat-label">KL 24h</span>
-              <span id="detailVol" class="mono stat-val">--</span>
-            </div>
-            <div class="tv-stat">
-              <span class="stat-label">Giá trị 24h</span>
-              <span id="detailQuoteVol" class="mono stat-val">--</span>
-            </div>
-          </div>
+          <div id="mhSignalList" class="tv-mh-signal-list"></div>
         </div>
       </aside>
     </div>
